@@ -19,4 +19,6 @@
 
 编辑权限参考（2026-12-29 查阅）见 [Claude Code 权限](https://code.claude.com/docs/en/permissions) 和 [Antigravity 执行模式](https://antigravity.google/docs/cli/modes/)。真实 CLI 的编辑边界仍待复核。
 
+Windows（2026-12-30 查阅，未在 Windows 上实测）：Codex 官方安装脚本把程序放在 `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin`，Antigravity 放在 `%LOCALAPPDATA%\agy\bin`，两处都已写进 `locations`。Codex 在 Windows 上靠自己的沙箱限制读写，第一次使用可能要按[官方说明](https://learn.chatgpt.com/docs/windows/windows-sandbox)在原版里设好。
+
 命令参数中的 `{app_root}` 由运行器替换为 Bao OS 安装目录。

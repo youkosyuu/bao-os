@@ -10,3 +10,5 @@
 | Gemini CLI、Kimi、Ollama、OpenCode、Qwen Code | 没安装 | 未实测 | |
 
 Codex 会带上用户自己的全局说明，所以问候里可能出现用户平时让它用的称呼。Antigravity 用 `useG1Credits: false` 运行。另外测了它的写文件：提问用的命令写不进文件（`write_file(*)` 和 `command(*)` 都被拒绝；没写这两条时它在讨论中自己存过文件），编辑用的命令能在当前文件夹里写。
+
+2026-12-30，同一台 macOS，用当天的代码：Codex CLI 试问 5 秒，Antigravity 9 秒，都正常。两家开了一场圆桌，回答、互评、结论齐全。随后做一张卡：Antigravity 写出三行的文本文件，Codex 打开文件检查后通过。

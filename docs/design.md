@@ -62,6 +62,7 @@ Host、Origin 或写令牌校验失败为 403。取消与自然结束可能同�
 
 | 模块 | 后端 | 测试 | 负责 |
 | --- | --- | --- | --- |
+| Windows 的差异 | bao_os/system.py、start-windows.bat | tests/test_system.py | 找程序、绕开 .cmd、整组停止、不跟随链接、读成品 |
 | 接入 AI | bao_os/connect.py、adapters.py、runner.py、agents/ | tests/test_connect.py | 接入文件、扫描、试一下、启用、添加、导入导出、额度 |
 | 讨论 | bao_os/discuss.py | tests/test_discuss.py | 回答、互评、结论、追问 |
 | 干活 | bao_os/work.py | tests/test_work.py | 分工卡、派活、检查、成品 |
@@ -86,7 +87,7 @@ Host、Origin 或写令牌校验失败为 403。取消与自然结束可能同�
 
 表 `agent_state`：agent_id TEXT 主键，enabled INTEGER，approved_command TEXT（用户确认过的 run 命令，JSON），state TEXT，checked_at TEXT，tried_ok INTEGER。用户自己加的接入文件放 `<数据目录>/agents/<id>.json`，格式与自带的相同，ID 不得与自带的重复。
 
-接入文件另加三个可选字段：`locations`（可执行文件的常见绝对路径，`~` 可用；先找 PATH，再找 `~/.local/bin`、`/opt/homebrew/bin`、`/usr/local/bin`，最后找这里。有的工具装在桌面软件的包里，PATH 里没有，也必须找得到）；`quota_output`（对象，remaining 和 resets_at 是额度命令 JSON 输出里的字段路径，remaining 为剩余百分比）；`tested`（对象，date 和 note，没实测就不写）。
+接入文件另加三个可选字段：`locations`（可执行文件的常见绝对路径，`~` 可用；先找 PATH，再找 `~/.local/bin`、`/opt/homebrew/bin`、`/usr/local/bin`，最后找这里；Windows 上中间两处换成 `~/AppData/Roaming/npm`，差异都在 `bao_os/system.py`。有的工具装在桌面软件的包里，PATH 里没有，也必须找得到）；`quota_output`（对象，remaining 和 resets_at 是额度命令 JSON 输出里的字段路径，remaining 为剩余百分比）；`tested`（对象，date 和 note，没实测就不写）。
 
 一个 AI 的对象 `Agent`：id、name、builtin、capabilities、install_url、login_url、command（完整 run 命令 argv）、tested、state（`unchecked`、`missing`、`login`、`ready`）、enabled、approved、quota（`{"remaining": 数字或 null, "resets_at": 文字或 null}`）。两个演示 AI 默认启用，其他默认不启用。
 

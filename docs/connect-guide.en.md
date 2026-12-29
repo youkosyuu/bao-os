@@ -62,7 +62,7 @@ The smallest import file ([examples/my-ai.json](examples/my-ai.json)):
 | Field | How to write it |
 | --- | --- |
 | `run_edit` | Command for changing files, same format as `run`; it should write only in the current folder. With it, `capabilities.edit_files` must be `true`; without it, `false` |
-| `locations` | Usual absolute paths of the program; may start with `~/`. Needed for tools inside a desktop app bundle that are not on PATH |
+| `locations` | Usual absolute paths of the program; may start with `~/`, or on Windows with `C:\\…` (write each backslash twice in JSON). Needed for tools inside a desktop app bundle that are not on PATH |
 | `cost_note` | One sentence: when it may charge extra and where to turn that off. Shown before **Try** and **Use it** |
 | `documentation` | `{"date": "date read", "command_url": "command reference link"}`, both non-empty text |
 | `tested` | `{"date": "date", "note": "result"}`. Only for real trials; leave it out otherwise |
@@ -73,7 +73,9 @@ Any other field is rejected.
 ## Rules for commands
 
 - A command is a JSON array of strings, the first being the program. It is **run directly, not through a shell**: pipes, `~`, `$VARIABLES` and quotes are not expanded.
-- A program name without a path is looked up in PATH, then `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, then `locations`.
+- A program name without a path is looked up in PATH, then `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, then `locations`. On Windows: PATH, `~/.local/bin`, `~/AppData/Roaming/npm`, then `locations`.
+- On Windows, a tool installed with npm is a `.cmd` script. Bao OS reads which program is behind it, starts that directly and shows you that command. If it cannot tell, it refuses any argument with quotes, `&`, `%`, line breaks, Chinese and the like, because Windows would change them. Give such a tool its question through `stdin`, or use its `.exe` version.
+- One Windows command can hold about 32,000 characters. A longer question gets a clear message.
 - `@python` means the Python that runs Bao OS.
 - `{app_root}` becomes the Bao OS folder, for config files shipped with it, such as `{app_root}/agents/gemini-chat.toml`.
 - With `input` set to `argument`, `run` and `run_edit` must each contain exactly one `{prompt}` **as an item of its own**. It cannot be the first item and cannot be written as `--q={prompt}`. With `stdin`, `{prompt}` must not appear.

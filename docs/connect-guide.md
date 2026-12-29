@@ -62,7 +62,7 @@
 | 字段 | 写法 |
 | --- | --- |
 | `run_edit` | 改文件用的命令，格式同 `run`，应当只能写当前文件夹。有它时 `capabilities.edit_files` 必须为 `true`，没有它时必须为 `false` |
-| `locations` | 可执行文件的常见绝对路径列表，可用 `~/` 开头。装在桌面应用包里、不在 PATH 上的工具靠它找到 |
+| `locations` | 可执行文件的常见绝对路径列表，可用 `~/` 开头，Windows 上也可以写 `C:\\…`（JSON 里反斜杠要写两个）。装在桌面应用包里、不在 PATH 上的工具靠它找到 |
 | `cost_note` | 一句话：什么情况会另外收费、在哪里关掉。界面在试问和启用前显示 |
 | `documentation` | `{"date": "查阅日期", "command_url": "命令参考网址"}`，两项都要有，都是非空文字 |
 | `tested` | `{"date": "日期", "note": "结果"}`。只写真机试过的，没试过就不写 |
@@ -73,7 +73,9 @@
 ## 命令的写法规则
 
 - 命令是 JSON 字符串数组，第一项是程序，**直接执行，不经过 shell**。管道、`~`、`$变量`、引号都不会被展开。
-- 程序名不带路径时，依次在 PATH、`~/.local/bin`、`/opt/homebrew/bin`、`/usr/local/bin`、`locations` 里找。
+- 程序名不带路径时，依次在 PATH、`~/.local/bin`、`/opt/homebrew/bin`、`/usr/local/bin`、`locations` 里找。Windows 上是 PATH、`~/.local/bin`、`~/AppData/Roaming/npm`、`locations`。
+- Windows 上用 npm 装的工具是一个 `.cmd` 脚本。Bao OS 会读出它背后的程序直接启动，展示给你的也是那条命令。读不出来的 `.cmd`，只要参数里有引号、`&`、`%`、换行或中文等内容就拒绝运行，因为 Windows 会改坏它们；这种工具请用 `stdin` 传问题，或换成 `.exe` 版。
+- Windows 一条命令最长约 32,000 个字符，超过时会直接说明。
 - `@python` 表示运行 Bao OS 的那个 Python。
 - `{app_root}` 会换成 Bao OS 的安装目录，适合引用随软件提供的配置文件，例如 `{app_root}/agents/gemini-chat.toml`。
 - `input` 为 `argument` 时，`run` 和 `run_edit` 里各要有且只有一个**单独成项**的 `{prompt}`，不能是第一项，也不能写成 `--q={prompt}`。为 `stdin` 时不能出现 `{prompt}`。
