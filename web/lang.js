@@ -37,6 +37,8 @@ const OWN_WORDS = [
   ["请先确认当前完整命令", "Please confirm the full command first"],
   ["请先试问并确认答案", "Try it and get an answer first"],
   ["请先试问并确认当前答案", "Try it and get an answer first"],
+  ["这款工具由 .cmd 脚本启动，Windows 会改坏问题里的符号。请改用它的 .exe 版本。", "This tool starts through a .cmd script, and Windows would garble the question. Please use its .exe version."],
+  ["问题太长，超过了 Windows 一条命令的长度上限。请缩短问题或减少共用记忆。", "The question is too long for one Windows command. Shorten it or keep fewer shared memories."],
   ["接入 ID 已存在", "This connection ID is already taken"],
   ["不能删除自带接入", "Built-in connections cannot be removed"],
   ["AI 没有返回有效的分工卡。", "The AI did not return a usable plan."],
