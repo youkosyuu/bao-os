@@ -75,10 +75,11 @@ class ConnectTests(unittest.TestCase):
     def test_import_approves_the_resolved_executable(self):
         base = "/api/agents"
         item = base + "/custom"
-        script = self.db.parent / "first"
-        replacement = self.db.parent / "second"
+        end, text = (".cmd", "@<nul set /p =local reply\n@exit /b 0\n") if os.name == "nt" else ("", "#!/bin/sh\nprintf 'local reply'\n")
+        script = self.db.parent / f"first{end}"
+        replacement = self.db.parent / f"second{end}"
         for executable in (script, replacement):
-            executable.write_text("#!/bin/sh\nprintf 'local reply'\n")
+            executable.write_text(text, encoding="utf-8")
             executable.chmod(0o700)
         config = dict(self.adapter, run=["missing-bao-test-command"], locations=[str(script)])
         status, preview = self.call("POST", base, dict(id="custom", adapter=config))
