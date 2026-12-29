@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-preset="bao">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Bao OS</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="/icons/baoos-favicon.png" />
+  <link rel="stylesheet" href="/tokens.css" />
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/home.css" />
+  <link rel="stylesheet" href="/themes/bao.css" />
+  <link rel="stylesheet" href="/chat.css" />
+  <link rel="stylesheet" href="/bao.css" />
+  <script src="/lang.js"></script>
+</head>
+<body>
+  <div id="appShell" class="app-shell pos-home-view">
+    <div class="pos-workspace">
+      <aside class="pos-rail" aria-label="侧边栏" data-tr-label="sidebar">
+        <div class="pos-wordmark" aria-label="Bao OS"><strong>BAO</strong> <span>OS</span></div>
+        <nav class="pos-rail-nav" aria-label="主导航" data-tr-label="pages">
+          <button type="button" data-view="home"><span class="pos-rail-icon"><svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="m2.4 7.5 5.6-5 5.6 5M3.9 6.3v7.1h2.7v-3.3h2.8v3.3h2.7V6.3"/></svg><span id="navHomeCount" class="pos-rail-count" hidden></span></span><span data-tr="home">首页</span></button>
+          <button type="button" data-view="talk"><svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="8" cy="5.6" rx="5.6" ry="2"/><path d="M2.4 5.6v.9c0 1.1 2.5 2 5.6 2s5.6-.9 5.6-2v-.9M8 8.5v4.6M5.4 13.4h5.2"/></svg><span data-tr="talk">圆桌</span></button>
+          <button type="button" data-view="plans"><svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M2.3 5.1V12c0 .7.5 1.2 1.2 1.2h9c.7 0 1.2-.5 1.2-1.2V6.3c0-.7-.5-1.2-1.2-1.2H8L6.6 3.4H3.5c-.7 0-1.2.6-1.2 1.2z"/></svg><span data-tr="plans">分工</span></button>
+          <button type="button" data-view="products"><svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 5.4h10.8v7.2c0 .6-.4 1-1 1H3.6c-.6 0-1-.4-1-1zM2 2.8h12v2.6H2zM6.4 8.1h3.2"/></svg><span data-tr="products">成品</span></button>
+          <button type="button" data-view="memory"><svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4.2C6.7 3.1 4.7 2.8 2.4 3v9.2c2.3-.2 4.3.1 5.6 1.2 1.3-1.1 3.3-1.4 5.6-1.2V3C11.3 2.8 9.3 3.1 8 4.2zm0 0v9.2"/></svg><span data-tr="memory">记忆</span></button>
+          <button type="button" data-view="agents"><svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2.4v3M10 2.4v3M4.4 5.4h7.2v2.4a3.6 3.6 0 0 1-7.2 0zM8 11.4v2.4"/></svg><span data-tr="agents">接入</span></button>
+        </nav>
+        <div id="quotaDock" class="home-quota" hidden>
+          <button type="button" id="quotaToggle" aria-label="额度" data-tr-label="quota"><span id="quotaCells" aria-hidden="true"></span></button>
+        </div>
+        <button class="icon-btn pos-rail-settings" data-view="settings"><span class="pos-icon icon-sliders" aria-hidden="true"></span><span data-tr="settings">设置</span></button>
+      </aside>
+
+      <!-- Main Area -->
+      <main class="main-area">
+        <header class="topbar">
+          <button type="button" class="btn sm" id="topbarBack" hidden></button>
+          <div class="topbar-left">
+            <div id="topbarTitle" class="view-title">首页</div>
+            
+          </div>
+          <div id="topbarControls" class="topbar-right"></div>
+        </header>
+
+        <div id="viewRoot" class="view-container"></div>
+      </main>
+    </div>
+  </div>
+
+  <div id="appModal" class="modal-backdrop" hidden>
+    <div id="appModalCard" class="modal-card" role="dialog" aria-modal="true"></div>
+  </div>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <button type="button" id="voiceNotice" class="voice-notice" tabindex="-1">
+    <span class="voice-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+    <span class="voice-cross" aria-hidden="true"></span>
+    <span class="voice-words"><span data-voice-words role="status"></span></span>
+  </button>
+
+  <script src="/markdown.js"></script>
+  <script src="/dialog.js"></script>
+  <script src="/voice.js"></script>
+  <script src="/quote.js"></script>
+  <script src="/core.js"></script>
+  <script src="/roundtable.js"></script>
+  <script src="/plans.js"></script>
+  <script src="/connect.js"></script>
+  <script src="/pages.js"></script>
+</body>
+</html>

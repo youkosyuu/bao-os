@@ -1,0 +1,22 @@
+/* Connect page, quota colours and small additions, loaded after the shared styles. */
+.quota-ring[data-pool="claude"] { --pool-color: var(--agent-claude); }
+.quota-ring[data-pool="codex"] { --pool-color: var(--agent-codex); }
+.quota-ring[data-pool="gemini"] { --pool-color: var(--agent-gemini); }
+.agent-row .rt-topic-main { display: grid; gap: 3px; padding: 6px 8px; }
+.agent-row summary { cursor: pointer; font-size: 12px; color: var(--ink-secondary); }
+.agent-row > .msg-avatar { margin-top: 6px; }
+.agent-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; padding-top: 8px; }
+.agent-tried { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.agent-command { margin: 4px 0 8px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--bg-subtle); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.settings-fields label { display: grid; gap: 4px; }
+.topbar-right { flex: none; }
+.topbar-right .btn { white-space: nowrap; }
+.rt-page > .plan-card { max-width: none; width: 100%; }
+@media (max-width: 719px) {
+  .agent-row { flex-wrap: wrap; }
+  .agent-row .rt-topic-main { flex: 1 1 60%; }
+  .agent-row .rt-topic-note { white-space: normal; }
+  .agent-actions { flex: 1 1 100%; padding-top: 0; }
+}
+html[lang="en"] .pos-rail-nav button { min-width: 0; padding-inline: 0; font-size: 10px; }
+html[lang="en"] .pos-rail-nav { grid-template-columns: minmax(0, 1fr); }

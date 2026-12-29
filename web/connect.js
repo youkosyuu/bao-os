@@ -1,0 +1,162 @@
+"use strict";
+// Connect AI: what is on this computer, whether it is signed in, the exact command, and one switch to use it.
+const agentStates = {
+  unchecked: [tr("还没检查", "Not checked"), ""], missing: [tr("没装", "Not installed"), ""],
+  login: [tr("要登录", "Sign in first"), "owner"], ready: [tr("可以用", "Ready"), "done"],
+};
+const abilities = { chat: tr("聊天", "Chat"), edit_files: tr("改文件", "Files"), web: tr("上网", "Web"), draw: tr("画图", "Pictures") };
+const commandLine = argv => !argv ? tr("没找到这个程序", "Program not found") : argv.map(part => /^[\w@%+=:,./-]+$/.test(part) ? part : `'${part.replaceAll("'", `'\\''`)}'`).join(" ");
+const official = (label, url) => url ? `<a class="btn sm" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${label}</a>` : "";
+const tried = {};
+
+function agentRow(agent) {
+  // "In use" only when it can really be picked; an enabled tool that is not ready still shows what it lacks.
+  const [label, tone] = inUse(agent) ? [tr("已启用", "In use"), "done"] : agentStates[agent.state];
+  const metric = quotaMetric(agent);
+  const note = [Object.entries(agent.capabilities).filter(([, on]) => on).map(([key]) => abilities[key]).join("、"),
+    metric.value === null ? "" : `${tr("剩", "left")} ${metric.text}`,
+    agent.tested ? tr("实测过", "Tested") + " " + (agent.tested.date || "") : isDemo(agent.id) ? tr("演示用，不联网", "Demo, stays offline") : tr("还没实测", "Not tested yet")].filter(Boolean).join(" · ");
+  const usable = agent.state === "ready" || agent.state === "login";
+  return `<div class="record-row rt-topic-row agent-row" data-agent="${esc(agent.id)}">${avatar(agent.id)}<div class="rt-topic-main">
+    <span class="rt-topic-line"><strong>${esc(demoNames[agent.id] || agent.name)}</strong><span class="rt-topic-status" data-tone="${tone}">${label}</span></span>
+    <span class="rt-topic-note">${esc(note)}</span>
+    ${tried[agent.id] ? `<p class="agent-tried" role="status">${esc(tried[agent.id])}</p>` : ""}
+    <details><summary>${tr("命令和说明", "Command and links")}</summary>${commandBlock(agent)}
+      <div class="plan-controls">${official(tr("安装说明", "How to install"), agent.install_url)}${official(tr("登录说明", "How to sign in"), agent.login_url)}
+        <a class="btn sm" download href="/api/agents/${esc(agent.id)}/export">${tr("导出", "Export")}</a>
+        ${agent.builtin ? "" : `<button type="button" class="btn sm" data-agent-action="remove">${tr("删除", "Remove")}</button>`}</div></details></div>
+    <div class="agent-actions">
+      ${agent.state === "missing" ? official(tr("去安装", "Install"), agent.install_url) : ""}
+      ${agent.state === "login" ? official(tr("去登录", "Sign in"), agent.login_url) : ""}
+      ${usable ? `<button type="button" class="btn sm" data-agent-action="try">${tr("试一下", "Try")}</button>` : ""}
+      ${agent.enabled ? `<button type="button" class="btn sm" data-agent-action="off">${tr("停用", "Turn off")}</button>`
+        : usable ? `<button type="button" class="btn sm primary" data-agent-action="on">${tr("启用", "Use it")}</button>` : ""}</div></div>`;
+}
+
+function commandBlock(agent) {
+  return `<p class="muted">${tr("回答问题时运行", "To answer, it runs")}</p><pre class="agent-command">${esc(commandLine(agent.command))}</pre>
+    ${agent.edit_command ? `<p class="muted">${tr("分工卡要改文件时运行，只在那张卡的文件夹里写", "For cards that change files, inside that card's folder only")}</p>
+      <pre class="agent-command">${esc(commandLine(agent.edit_command))}</pre>` : ""}
+    ${agent.cost_note ? `<p class="plan-risk">${esc(said(agent.cost_note))}</p>` : ""}`;
+}
+
+// Resolves to true only when the user has seen the commands and said yes.
+function confirmCommands(title, agent, ok) {
+  return new Promise(resolve => {
+    const box = document.createElement("dialog");
+    box.className = "modal-card ask-dialog";
+    box.setAttribute("aria-label", title);
+    box.innerHTML = `<form method="dialog"><h3>${esc(title)}</h3>${commandBlock(agent)}
+      <div class="record-actions"><button class="btn" value="">${tr("取消", "Cancel")}</button>
+      <button class="btn primary" value="ok">${ok}</button></div></form>`;
+    box.addEventListener("close", () => { resolve(box.returnValue === "ok"); box.remove(); });
+    document.body.append(box);
+    box.showModal();
+    box.querySelector("[value=ok]").focus();
+  });
+}
+
+// Asks the greeting after the commands were confirmed. A good answer is what makes a tool "ready".
+async function askGreeting(agent) {
+  showToast(tr("正在等它回答…", "Waiting for its answer…"), 60000);
+  const result = await api(`agents/${agent.id}/try`, { command: agent.command });
+  const ok = result.status === "ok" && Boolean(result.answer);
+  tried[agent.id] = ok ? `${tr("它回答了：", "It said: ")}${said(result.answer)}`
+    : `${tr("没答上来：", "No answer: ")}${(said(result.error) || result.stderr || result.stdout || "").trim().slice(0, 300)}`;
+  showToast(ok ? tr("试成功了", "It works") : tr("没答上来", "No answer"));
+  return ok;
+}
+
+const agentActions = {
+  async try(agent) {
+    if (!isDemo(agent.id) && !await confirmCommands(tr(`让 ${agentName(agent.id)} 回答一句问候`, `Ask ${agentName(agent.id)} to say hello`), agent, tr("试一下", "Try"))) return;
+    await askGreeting(agent);
+  },
+  // A tool that is not ready yet answers a greeting first; only a good answer turns it on.
+  async on(agent) {
+    const ready = agent.state === "ready";
+    if (!await confirmCommands(ready ? tr(`启用 ${agentName(agent.id)}`, `Use ${agentName(agent.id)}`)
+      : tr(`先让 ${agentName(agent.id)} 回答一句问候，答上来就启用`, `${agentName(agent.id)} answers a greeting first, then it is turned on`),
+      agent, tr("启用", "Use it"))) return;
+    if (!ready && !await askGreeting(agent)) return;
+    await api(`agents/${agent.id}/enable`, { enabled: true, command: agent.command, edit_command: agent.edit_command });
+    showToast(tr("已启用", "In use"));
+  },
+  async off(agent) { await api(`agents/${agent.id}/enable`, { enabled: false, command: agent.command }); },
+  async remove(agent) {
+    if (await window.POS_ASK({ title: tr(`删除 ${agent.name}？`, `Remove ${agent.name}?`), ok: tr("删除", "Remove"), danger: true })) await api(`agents/${agent.id}/delete`, {});
+  },
+};
+
+async function importAgent(text) {
+  let data;
+  try { data = JSON.parse(text); } catch { throw new Error(tr("这不是有效的接入文件。", "This is not a valid connection file.")); }
+  if (!Array.isArray(data?.adapter?.run)) throw new Error(tr("接入文件里缺少运行命令。", "The connection file has no command to run."));
+  const { adapter } = data;
+  if (!await confirmCommands(tr(`添加 ${adapter.name || data.id}`, `Add ${adapter.name || data.id}`),
+    { command: adapter.run, edit_command: adapter.run_edit, cost_note: adapter.cost_note }, tr("添加", "Add"))) return;
+  await api("agents", { id: data.id, adapter });
+  showToast(tr("已添加。先试一下，再启用。", "Added. Try it, then turn it on."), 5000);
+  await scan();
+}
+
+// The short form: a name and a command are enough for most tools.
+function customAgent(form) {
+  const { id, name, run, output } = Object.fromEntries(new FormData(form));
+  const argv = (run.match(/'[^']*'|"[^"]*"|\S+/g) || []).map(part => part.replace(/^(['"])(.*)\1$/, "$2"));
+  return JSON.stringify({ id, adapter: {
+    name, detect: [argv[0], "--version"], login_check: [argv[0], "--version"], run: argv,
+    input: argv.includes("{prompt}") ? "argument" : "stdin", output: { mode: output },
+    capabilities: { chat: true, edit_files: false, web: false, draw: false }, install_url: null, login_url: null,
+  } });
+}
+
+async function scan() {
+  await api("agents/scan", {});
+  await loadAll();
+}
+
+async function agentsPage() {
+  const order = agent => inUse(agent) ? 0 : { ready: 1, login: 2, unchecked: 3, missing: 4 }[agent.state];
+  const rows = [...state.agents].sort((a, b) => isDemo(a.id) - isDemo(b.id) || order(a) - order(b));
+  const top = root.querySelector(".scroll-view")?.scrollTop || 0;
+  root.innerHTML = `<div class="scroll-view"><div class="container-narrow rt-page">
+    <section class="card rt-past" aria-label="${tr("这台电脑上的 AI", "AIs on this computer")}"><h3 class="card-title">${tr("这台电脑上的 AI", "AIs on this computer")}</h3>
+      ${rows.map(agentRow).join("")}</section>
+    <section class="card rt-form"><h3 class="card-title">${tr("接入别的 AI", "Connect another AI")}</h3>
+      <p class="muted rt-hint">${tr("任何能在终端里问一句答一句的工具都行。命令以你的身份在这台电脑上运行，只加你信得过的。",
+        "Any tool that answers a question in the terminal will do. The command runs as you on this computer, so add only what you trust.")}</p>
+      <form class="settings-fields" id="customForm"><div class="grid-2">
+        <label>${tr("名字", "Name")}<input class="input" name="name" required maxlength="60"></label>
+        <label>${tr("代号（小写英文）", "ID (lower case)")}<input class="input" name="id" required pattern="[a-z][a-z0-9_\\-]{0,47}"></label></div>
+        <label>${tr("命令。问题写成 {prompt}，不写就从标准输入给它", "Command. Put {prompt} where the question goes, or leave it out to send it on standard input")}
+          <input class="input" name="run" required placeholder="my-ai ask {prompt}"></label>
+        <input type="hidden" name="output" value="text">
+        <div class="record-actions"><button type="button" class="btn sm" id="btnImport">${tr("导入接入文件", "Import a file")}</button>
+          <button class="btn sm primary">${tr("添加", "Add")}</button></div></form>
+      <input type="file" id="importFile" accept=".json,application/json" hidden></section></div></div>`;
+  root.querySelector(".scroll-view").scrollTop = top;
+  $("topbarControls").innerHTML = `<button type="button" class="btn sm primary" id="btnScan">${tr("重新扫描", "Scan again")}</button>`;
+  $("btnScan").onclick = event => once(event.currentTarget, async () => { event.target.textContent = tr("正在扫描…", "Scanning…"); await scan(); await refresh(); });
+  root.querySelectorAll("[data-agent-action]").forEach(button => button.onclick = () => once(button, async () => {
+    const id = button.closest("[data-agent]").dataset.agent;
+    await agentActions[button.dataset.agentAction](state.agents.find(agent => agent.id === id));
+    await loadAll();
+    await refresh();
+  }));
+  $("customForm").onsubmit = event => {
+    event.preventDefault();
+    once(event.submitter, async () => { await importAgent(customAgent(event.target)); await refresh(); });
+  };
+  $("btnImport").onclick = () => $("importFile").click();
+  $("importFile").onchange = event => {
+    const [file] = event.target.files;
+    event.target.value = "";  // choosing the same file again must still be noticed
+    if (file) once($("btnImport"), async () => { await importAgent(await file.text()); await refresh(); });
+  };
+  if (state.agents.some(agent => agent.state === "unchecked") && !agentsPage.scanned) {
+    agentsPage.scanned = true;
+    $("btnScan").click();
+  }
+  return 0;
+}
