@@ -7,6 +7,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   tests:
     strategy:
@@ -14,6 +18,10 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
         python: ["3.9", "3.x"]
+        exclude:
+          - {os: ubuntu-latest, python: "3.9"}
+        include:  # The newest Ubuntu image has no Python 3.9.
+          - {os: ubuntu-24.04, python: "3.9"}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
