@@ -1,0 +1,38 @@
+{
+  "name": "OpenCode",
+  "detect": [
+    "opencode",
+    "--version"
+  ],
+  "login_check": [
+    "@python",
+    "-m",
+    "bao_os.demo",
+    "login_unknown"
+  ],
+  "run": [
+    "opencode",
+    "run",
+    "--agent",
+    "plan",
+    "--",
+    "{prompt}"
+  ],
+  "input": "argument",
+  "output": {
+    "mode": "text"
+  },
+  "capabilities": {
+    "chat": true,
+    "edit_files": false,
+    "web": false,
+    "draw": false
+  },
+  "install_url": "https://opencode.ai/docs/",
+  "login_url": "https://opencode.ai/docs/providers/",
+  "documentation": {
+    "date": "2026-12-29",
+    "command_url": "https://opencode.ai/docs/cli/"
+  },
+  "cost_note": "所选提供商可能按量收费，请在 OpenCode 中核对当前模型。"
+}

@@ -1,0 +1,70 @@
+{
+  "name": "Claude Code",
+  "detect": [
+    "claude",
+    "--version"
+  ],
+  "login_check": [
+    "claude",
+    "auth",
+    "status",
+    "--text"
+  ],
+  "run": [
+    "claude",
+    "-p",
+    "--tools",
+    "Read,Glob,Grep,WebSearch,WebFetch",
+    "--allowedTools",
+    "WebSearch,WebFetch",
+    "--setting-sources",
+    "",
+    "--strict-mcp-config",
+    "--disallowedTools",
+    "mcp__*",
+    "--output-format",
+    "text",
+    "--",
+    "{prompt}"
+  ],
+  "input": "argument",
+  "output": {
+    "mode": "text"
+  },
+  "capabilities": {
+    "chat": true,
+    "edit_files": true,
+    "web": true,
+    "draw": false
+  },
+  "install_url": "https://code.claude.com/docs/en/setup",
+  "login_url": "https://code.claude.com/docs/en/authentication",
+  "documentation": {
+    "date": "2026-12-29",
+    "command_url": "https://code.claude.com/docs/en/cli-reference"
+  },
+  "cost_note": "API 或订阅额外用量可能收费，请用订阅登录并在 Claude 用量设置关闭额外用量。",
+  "run_edit": [
+    "claude",
+    "-p",
+    "--tools",
+    "Read,Glob,Grep,Edit,Write,WebSearch,WebFetch",
+    "--allowedTools",
+    "WebSearch,WebFetch",
+    "--permission-mode",
+    "acceptEdits",
+    "--setting-sources",
+    "",
+    "--strict-mcp-config",
+    "--disallowedTools",
+    "mcp__*",
+    "--output-format",
+    "text",
+    "--",
+    "{prompt}"
+  ],
+  "tested": {
+    "date": "2026-12-29",
+    "note": "回了一句问候，3 秒"
+  }
+}

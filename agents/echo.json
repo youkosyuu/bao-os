@@ -1,0 +1,37 @@
+{
+  "name": "回声演示",
+  "detect": [
+    "@python",
+    "-m",
+    "bao_os.demo",
+    "check"
+  ],
+  "login_check": [
+    "@python",
+    "-m",
+    "bao_os.demo",
+    "check"
+  ],
+  "run": [
+    "@python",
+    "{app_root}/bao_os/demo.py",
+    "echo"
+  ],
+  "input": "stdin",
+  "output": {
+    "mode": "text"
+  },
+  "capabilities": {
+    "chat": true,
+    "edit_files": true,
+    "web": false,
+    "draw": false
+  },
+  "install_url": null,
+  "login_url": null,
+  "run_edit": [
+    "@python",
+    "{app_root}/bao_os/demo.py",
+    "echo_edit"
+  ]
+}

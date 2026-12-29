@@ -1,0 +1,58 @@
+{
+  "name": "Antigravity（agy）",
+  "detect": [
+    "agy",
+    "--version"
+  ],
+  "login_check": [
+    "agy",
+    "login",
+    "--status"
+  ],
+  "run": [
+    "agy",
+    "--settings",
+    "{\"useG1Credits\":false,\"permissions\":{\"deny\":[\"write_file(*)\",\"command(*)\"]}}",
+    "--sandbox",
+    "--disable-slash-commands",
+    "--print",
+    "{prompt}"
+  ],
+  "input": "argument",
+  "output": {
+    "mode": "text"
+  },
+  "capabilities": {
+    "chat": true,
+    "edit_files": true,
+    "web": false,
+    "draw": false
+  },
+  "install_url": "https://antigravity.google/docs/install/?tab=cli",
+  "login_url": "https://antigravity.google/docs/install/?tab=cli",
+  "documentation": {
+    "date": "2026-12-29",
+    "command_url": "https://antigravity.google/docs/cli/reference/"
+  },
+  "locations": [
+    "/Applications/Gemini.app/Contents/Helpers/agy",
+    "/Applications/Antigravity.app/Contents/Resources/app/bin/agy",
+    "~/.antigravity/antigravity-cli/bin/agy"
+  ],
+  "cost_note": "该命令关闭 Google AI 额外积分。",
+  "run_edit": [
+    "agy",
+    "--settings",
+    "{\"useG1Credits\":false,\"permissions\":{\"deny\":[\"command(*)\"]}}",
+    "--sandbox",
+    "--mode",
+    "accept-edits",
+    "--disable-slash-commands",
+    "--print",
+    "{prompt}"
+  ],
+  "tested": {
+    "date": "2026-12-29",
+    "note": "回了一句问候，9 秒"
+  }
+}

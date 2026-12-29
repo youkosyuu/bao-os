@@ -1,0 +1,42 @@
+{
+  "name": "Gemini CLI",
+  "detect": [
+    "gemini",
+    "--version"
+  ],
+  "login_check": [
+    "@python",
+    "-m",
+    "bao_os.demo",
+    "login_unknown"
+  ],
+  "run": [
+    "gemini",
+    "--admin-policy",
+    "{app_root}/agents/gemini-chat.toml",
+    "--approval-mode",
+    "default",
+    "--prompt",
+    "{prompt}",
+    "--output-format",
+    "json"
+  ],
+  "input": "argument",
+  "output": {
+    "mode": "json",
+    "field": "response"
+  },
+  "capabilities": {
+    "chat": true,
+    "edit_files": false,
+    "web": false,
+    "draw": false
+  },
+  "install_url": "https://geminicli.com/docs/get-started/installation/",
+  "login_url": "https://geminicli.com/docs/get-started/authentication/",
+  "documentation": {
+    "date": "2026-12-29",
+    "command_url": "https://geminicli.com/docs/cli/tutorials/automation/"
+  },
+  "cost_note": "免费个人版及 Google AI Pro、Ultra 自 2026-06-18 起停用，请改用 Antigravity。API 密钥可能按量收费。"
+}

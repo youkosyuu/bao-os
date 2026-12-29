@@ -1,0 +1,40 @@
+{
+  "name": "列表演示",
+  "detect": [
+    "@python",
+    "-m",
+    "bao_os.demo",
+    "check"
+  ],
+  "login_check": [
+    "@python",
+    "-m",
+    "bao_os.demo",
+    "check"
+  ],
+  "run": [
+    "@python",
+    "{app_root}/bao_os/demo.py",
+    "organize",
+    "{prompt}"
+  ],
+  "input": "argument",
+  "output": {
+    "mode": "jsonl",
+    "field": "answer"
+  },
+  "capabilities": {
+    "chat": true,
+    "edit_files": true,
+    "web": false,
+    "draw": false
+  },
+  "install_url": null,
+  "login_url": null,
+  "run_edit": [
+    "@python",
+    "{app_root}/bao_os/demo.py",
+    "organize_edit",
+    "{prompt}"
+  ]
+}

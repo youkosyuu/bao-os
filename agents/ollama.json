@@ -1,0 +1,36 @@
+{
+  "name": "Ollama",
+  "detect": [
+    "ollama",
+    "--version"
+  ],
+  "login_check": [
+    "ollama",
+    "show",
+    "gemma3:1b"
+  ],
+  "run": [
+    "ollama",
+    "run",
+    "gemma3:1b"
+  ],
+  "input": "stdin",
+  "output": {
+    "mode": "text"
+  },
+  "capabilities": {
+    "chat": true,
+    "edit_files": false,
+    "web": false,
+    "draw": false
+  },
+  "install_url": "https://ollama.com/download",
+  "login_url": "https://docs.ollama.com/faq",
+  "documentation": {
+    "date": "2026-12-29",
+    "command_url": "https://docs.ollama.com/cli"
+  },
+  "locations": [
+    "/Applications/Ollama.app/Contents/Resources/ollama"
+  ]
+}

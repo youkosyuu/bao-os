@@ -1,0 +1,37 @@
+{
+  "name": "Qwen Code",
+  "detect": [
+    "qwen",
+    "--version"
+  ],
+  "login_check": [
+    "@python",
+    "-m",
+    "bao_os.demo",
+    "login_unknown"
+  ],
+  "run": [
+    "qwen",
+    "--max-tool-calls",
+    "0",
+    "--prompt",
+    "{prompt}"
+  ],
+  "input": "argument",
+  "output": {
+    "mode": "text"
+  },
+  "capabilities": {
+    "chat": true,
+    "edit_files": false,
+    "web": false,
+    "draw": false
+  },
+  "install_url": "https://qwenlm.github.io/qwen-code-docs/en/users/quickstart/",
+  "login_url": "https://qwenlm.github.io/qwen-code-docs/en/users/configuration/auth/",
+  "documentation": {
+    "date": "2026-12-29",
+    "command_url": "https://qwenlm.github.io/qwen-code-docs/en/users/features/headless/"
+  },
+  "cost_note": "API 提供商可能按量收费，请在 Qwen Code 的认证设置核对提供商。"
+}
