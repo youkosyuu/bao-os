@@ -1,0 +1,337 @@
+"""Management of local AI connections."""
+
+import hmac
+import json
+import os
+import re
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from datetime import datetime, timezone
+
+from .adapters import load_adapters, validate_adapter
+from .runner import command_template, resolve_executable, run_agent
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS agent_state (
+    agent_id TEXT PRIMARY KEY,
+    enabled INTEGER NOT NULL DEFAULT 0,
+    approved_command TEXT,
+    state TEXT NOT NULL DEFAULT 'unchecked',
+    checked_at TEXT,
+    tried_ok INTEGER NOT NULL DEFAULT 0,
+    tried_command TEXT
+);
+"""
+API = "/api/agents"
+ID = r"[a-z][a-z0-9_-]{0,47}"
+ITEM = API + rf"/({ID})"
+PROMPT = "请只回复一句问候，不调用工具，不访问文件。"
+
+
+def resume(app):
+    app.connect_lock = threading.RLock()
+    app.scan_lock = threading.Lock()
+    app.builtins = frozenset(app.adapters)
+    app.quota_cache = {}
+    custom = load_adapters(app.data_dir / "agents")
+    if custom.keys() & app.builtins:
+        raise ValueError("duplicate built-in adapter ID")
+    app.adapters.update(custom)
+    with closing(app.store.connect()) as db, db:
+        for key in {"echo", "organize"} & app.builtins:
+            db.execute(
+                """INSERT INTO agent_state
+                   (agent_id, enabled, approved_command, state, tried_ok)
+                   VALUES (?, 1, ?, 'ready', 1) ON CONFLICT(agent_id) DO UPDATE SET
+                   approved_command=excluded.approved_command WHERE agent_state.approved_command = ?""",
+                (key, command_approval(*connection_commands(app, key, app.adapters[key])),
+                 json.dumps(app.adapters[key]["run"])),
+            )
+
+
+def quota(app, agent_id):
+    adapter = app.adapters[agent_id]
+    cached = app.quota_cache.get(agent_id)
+    values = {"remaining": None, "resets_at": None}
+    if cached and time.monotonic() - cached[0] < 300 and cached[1]["status"] == "ok":
+        try:
+            data = json.loads(cached[1]["stdout"])
+            for key, path in adapter.get("quota_output", {}).items():
+                value = data
+                for part in path.split("."):
+                    value = value[part]
+                if (key == "remaining" and type(value) in (int, float) and 0 <= value <= 100
+                        or key == "resets_at" and isinstance(value, str)):
+                    values[key] = value
+        except (ValueError, TypeError, KeyError):
+            pass
+    return values
+
+
+def connection_commands(app, key, adapter):
+    if key in app.builtins:
+        return adapter["run"], adapter.get("run_edit")
+    return command_template(adapter, "run"), command_template(adapter, "run_edit")
+
+
+def command_approval(command, edit_command):
+    if edit_command is None:
+        return json.dumps(command)
+    return json.dumps({"command": command, "edit_command": edit_command})
+
+
+def agent(app, key):
+    adapter = app.adapters[key]
+    with closing(app.store.connect()) as db:
+        row = db.execute("SELECT * FROM agent_state WHERE agent_id=?", (key,)).fetchone()
+    command, edit_command = connection_commands(app, key, adapter)
+    approved = bool(command and ("run_edit" not in adapter or edit_command)
+                    and row and row["approved_command"] == command_approval(command, edit_command))
+    return dict(id=key, builtin=key in app.builtins, command=command,
+                edit_command=edit_command,
+                state=row["state"] if row else "unchecked", approved=approved,
+                enabled=bool(approved and row["enabled"]),
+                quota=quota(app, key), **{field: adapter.get(field) for field in (
+                    "name", "capabilities", "install_url", "login_url", "tested",
+                    "documentation", "cost_note")})
+
+
+def enabled(app, capability="chat"):
+    with app.connect_lock:
+        return [item["id"] for item in (agent(app, key) for key in app.adapters)
+                if item["enabled"] and item["state"] == "ready"
+                and item["capabilities"].get(capability)]
+
+
+def exhausted(result):
+    message = " ".join(str(result.get(key) or "") for key in ("error", "stderr", "stdout"))
+    return result.get("status") != "ok" and bool(re.search(
+        r"\b(quota exceeded|usage limit|resource_exhausted|rate limit exceeded|429)\b", message, re.I))
+
+
+def local_environment(app, key):
+    if key == "ollama" and key in app.builtins:
+        return {**os.environ, "OLLAMA_HOST": "http://127.0.0.1:11434", "OLLAMA_NO_CLOUD": "1"}
+    return None
+
+
+def probe(app, agent_id, adapter, timeout):
+    login = usage = None
+    if agent_id in app.builtins:
+        options = dict(timeout=timeout, cwd=app.root, cancel=app.stopping,
+                       env=local_environment(app, agent_id))
+        detect = run_agent(adapter, "detect", **options)
+        if detect["status"] == "ok":
+            if adapter["login_check"] != ["@python", "-m", "bao_os.demo", "login_unknown"]:
+                login = run_agent(adapter, "login_check", **options)
+                login.update(stdout="", stderr="")
+            if login and login["status"] == "ok" and "quota" in adapter:
+                usage = run_agent(adapter, "quota", **options)
+    else:
+        found = resolve_executable(adapter, "run")
+        detect = dict(status="ok" if found else "unavailable", answer=None, stdout="",
+                      stderr="", returncode=None, error=None)
+    return dict(agent_id=agent_id, checked_at=datetime.now(timezone.utc).isoformat(),
+                detect=detect, login_check=login, quota=usage)
+
+
+def get_status(app, agent_id, *, timeout=5):
+    with app.connect_lock:
+        adapter = app.adapters[agent_id]
+    return probe(app, agent_id, adapter, timeout)
+
+
+def listing(app, match, body):
+    with app.connect_lock:
+        return 200, {"agents": [agent(app, key) for key in sorted(app.adapters)]}
+
+
+def scan(app, match, body):
+    with app.scan_lock:
+        with app.connect_lock:
+            entries = list(app.adapters.items())
+        with ThreadPoolExecutor(max_workers=max(1, len(entries))) as pool:
+            results = list(pool.map(lambda entry: probe(app, *entry, 5), entries))
+        with app.connect_lock, closing(app.store.connect()) as db, db:
+            for (key, adapter), result in zip(entries, results):
+                if app.adapters.get(key) is not adapter:
+                    continue
+                if result["quota"] is not None:
+                    app.quota_cache[key] = time.monotonic(), result["quota"]
+                state = "missing"
+                if result["detect"]["status"] == "ok":
+                    logged_in = (result["login_check"] or {}).get("status") == "ok"
+                    previous = db.execute(
+                        "SELECT tried_command FROM agent_state WHERE agent_id=?", (key,)
+                    ).fetchone()
+                    tried = (result["login_check"] is None and previous
+                             and previous["tried_command"] == json.dumps(connection_commands(app, key, adapter)[0]))
+                    state = "ready" if logged_in or tried else "login"
+                db.execute(
+                    """INSERT INTO agent_state (agent_id, state, checked_at) VALUES (?, ?, ?)
+                       ON CONFLICT(agent_id) DO UPDATE SET state=excluded.state,
+                       checked_at=excluded.checked_at""",
+                    (key, state, result["checked_at"]),
+                )
+    return listing(app, match, body)
+
+
+def status(app, match, body):
+    return 200, get_status(app, match[1])
+
+
+def run_connection(app, key, adapter, *, prompt, cwd, timeout, cancel, edit=False, command=None):
+    env = local_environment(app, key)
+    if adapter["run"][0] == "@python":
+        env = {**os.environ, "PYTHONPATH": str(app.root.resolve())}
+    if key == "opencode" and key in app.builtins:
+        env = {**os.environ, "OPENCODE_CONFIG_CONTENT": json.dumps({
+            "permission": {"*": "deny"},
+            "policies": [{"action": "tool.use", "resource": "*", "effect": "deny"}],
+        })}
+    if key == "ollama" and env is not None:
+        check = run_agent(adapter, "login_check", cwd=cwd, timeout=min(timeout, 5),
+                          cancel=cancel, env=env)
+        if check["status"] != "ok":
+            return check
+    operation = "run_edit" if edit else "run"
+    return run_agent(adapter, operation, prompt=prompt, cwd=cwd, timeout=timeout, cancel=cancel, env=env, command=command)
+
+
+def try_agent(app, match, body):
+    key = match[1]
+    with app.connect_lock:
+        adapter = app.adapters[key]
+        command, _ = connection_commands(app, key, adapter)
+        if command is None or body.get("command") != command:
+            return 409, {"error": "请先确认当前完整命令", "command": command}
+    start = time.monotonic()
+    cwd = app.data_dir / "chat"
+    cwd.mkdir(exist_ok=True)
+    result = run_connection(app, key, adapter, prompt=PROMPT, cwd=cwd,
+                            timeout=60, cancel=app.stopping,
+                            command=command if key not in app.builtins else None)
+    with app.connect_lock, closing(app.store.connect()) as db, db:
+        if app.adapters.get(key) is adapter and result["status"] == "ok" and result["answer"]:
+            db.execute(
+                """INSERT INTO agent_state (agent_id, tried_ok, state, tried_command)
+                   VALUES (?, 1, 'ready', ?)
+                   ON CONFLICT(agent_id) DO UPDATE SET tried_ok=1, state='ready',
+                   tried_command=excluded.tried_command""", (key, json.dumps(command)))
+    return 200, {field: result[field] for field in ("status", "answer", "stdout", "stderr", "error")} | {
+        "seconds": time.monotonic() - start}
+
+
+def enable(app, match, body):
+    key = match[1]
+    active = body.get("enabled")
+    if type(active) is not bool:
+        raise ValueError("enabled must be boolean")
+    with app.connect_lock, closing(app.store.connect()) as db:
+        adapter = app.adapters[key]
+        command, edit_command = connection_commands(app, key, adapter)
+        if active and (command is None or ("run_edit" in adapter and edit_command is None)
+                       or body.get("command") != command or body.get("edit_command") != edit_command):
+            return 409, {"error": "请先确认当前完整命令"}
+        row = db.execute("SELECT tried_ok, tried_command FROM agent_state WHERE agent_id=?", (key,)).fetchone()
+        if active and key not in app.builtins and not (row and row["tried_ok"]
+                and row["tried_command"] == json.dumps(command)):
+            return 409, {"error": "请先试问并确认答案"}
+        with db:
+            db.execute(
+                """INSERT INTO agent_state (agent_id, enabled, approved_command) VALUES (?, ?, ?)
+                   ON CONFLICT(agent_id) DO UPDATE SET enabled=excluded.enabled,
+                   approved_command=excluded.approved_command""",
+                (key, active, command_approval(command, edit_command) if active else None),
+            )
+        return 200, agent(app, key)
+
+
+def draft_adapter(body):
+    key, adapter = body.get("id"), body.get("adapter")
+    if not isinstance(key, str) or not re.fullmatch(ID, key):
+        raise ValueError("invalid adapter ID")
+    validate_adapter(adapter)
+    return key, adapter
+
+
+def trial_ticket(app, key, adapter, command):
+    message = json.dumps([key, adapter, command], sort_keys=True, ensure_ascii=True).encode()
+    return hmac.digest(app.token.encode(), message, "sha256").hex()
+
+
+def try_draft(app, match, body):
+    key, adapter = draft_adapter(body)
+    command = command_template(adapter, "run")
+    if command is None or body.get("command") != command:
+        return 409, {"error": "请先确认当前完整命令", "command": command}
+    start = time.monotonic()
+    cwd = app.data_dir / "chat"
+    cwd.mkdir(exist_ok=True)
+    result = run_connection(app, key, adapter, prompt=PROMPT, cwd=cwd, timeout=60,
+                            cancel=app.stopping, command=command)
+    payload = {field: result[field] for field in ("status", "answer", "stdout", "stderr", "error")}
+    payload["seconds"] = time.monotonic() - start
+    if result["status"] == "ok" and result["answer"]:
+        payload["trial"] = trial_ticket(app, key, adapter, command)
+    return 200, payload
+
+
+def add(app, match, body):
+    key, adapter = draft_adapter(body)
+    trial = body.get("trial")
+    command = command_template(adapter, "run")
+    if trial is not None and (
+        type(trial) is not str or not re.fullmatch(r"[a-f0-9]{64}", trial)
+        or body.get("confirmed") is not True
+        or not hmac.compare_digest(trial, trial_ticket(app, key, adapter, command))
+    ):
+        return 409, {"error": "请先试问并确认当前答案"}
+    payload = json.dumps(adapter, ensure_ascii=True, indent=2)
+    with app.connect_lock:
+        if key in app.adapters:
+            return 409, {"error": "接入 ID 已存在"}
+        directory = app.data_dir / "agents"
+        directory.mkdir(exist_ok=True)
+        try:
+            with (directory / f"{key}.json").open("x", encoding="utf-8") as stream:
+                stream.write(payload)
+        except FileExistsError:
+            return 409, {"error": "接入 ID 已存在"}
+        app.adapters[key] = adapter
+        if trial:
+            with closing(app.store.connect()) as db, db:
+                db.execute(
+                    """INSERT INTO agent_state (agent_id, tried_ok, state, tried_command)
+                       VALUES (?, 1, 'ready', ?)""", (key, json.dumps(command)))
+        return 201, agent(app, key)
+
+
+def export(app, match, body):
+    from .server import File
+
+    with app.connect_lock:
+        payload = {"id": match[1], "adapter": app.adapters[match[1]]}
+    return 200, File(json.dumps(payload, ensure_ascii=True, indent=2).encode(), f"{match[1]}.json")
+
+
+def delete(app, match, body):
+    key = match[1]
+    with app.connect_lock:
+        if key in app.builtins:
+            raise ValueError("不能删除自带接入")
+        app.adapters[key]
+        (app.data_dir / "agents" / f"{key}.json").unlink()
+        del app.adapters[key]
+        with closing(app.store.connect()) as db, db:
+            db.execute("DELETE FROM agent_state WHERE agent_id=?", (key,))
+    return 200, {"ok": True}
+
+
+ROUTES = [
+    ("GET", API, listing), ("GET", ITEM + "/status", status), ("POST", API + "/scan", scan),
+    ("POST", ITEM + "/try", try_agent), ("POST", ITEM + "/enable", enable),
+    ("POST", API + "/try-draft", try_draft), ("POST", API, add), ("GET", ITEM + "/export", export), ("POST", ITEM + "/delete", delete),
+]
