@@ -14,7 +14,7 @@ You need Python 3.9 or newer on macOS, Windows or Linux. Bao OS uses only the Py
 
 1. **Start it.**
 
-   **Windows (new, not tested on Windows yet):** click the green **Code** button on this page, then **Download ZIP**. Unpack it and double-click `start-windows.bat` in the folder. If Python is missing, it tells you where to get it. Windows may warn that the file came from the internet; it is plain text, so you can read it in Notepad first.
+   **Windows (new, not yet tried with real AIs):** click the green **Code** button on this page, then **Download ZIP**. Unpack it and double-click `start-windows.bat` in the folder. If Python is missing, it tells you where to get it. Windows may warn that the file came from the internet; it is plain text, so you can read it in Notepad first.
 
    **macOS, Linux:** in this folder, run:
 
@@ -88,8 +88,8 @@ Recorded on 2026-12-29 on one macOS computer unless noted.
 | Waiting for quota and skipping | Automated tests only |
 | Gemini CLI, Kimi CLI, OpenCode, Qwen Code, Ollama | Not tested (commands written from official docs) |
 | A roundtable with GPT (Codex CLI) and Gemini (Antigravity), then one card | Tested on 2026-12-30: two answers, reviews and a conclusion; Gemini wrote the file, and GPT opened it and accepted it |
-| Windows | New; not tested on Windows yet |
-| Linux | Not tested |
+| Windows | On 2026-12-30 all automated tests passed on GitHub's Windows machines, including the start file, the offline demo from discussion to result, and stopping a working AI when the window is closed. Not yet tried with real AIs |
+| Linux | The automated tests pass on GitHub's Linux machines; not yet tried with real AIs |
 
 Automated tests:
 

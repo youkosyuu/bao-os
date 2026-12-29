@@ -14,7 +14,7 @@ Bao OS 是一个在自己电脑上运行的小程序，让你已经装好、登�
 
 1. **启动。**
 
-   **Windows（新加，还没在 Windows 上试过）：** 在本页点绿色的「Code」→「Download ZIP」，解压后双击文件夹里的 `start-windows.bat`。没装 Python 的话，它会告诉你去哪里装。Windows 可能会提醒这个文件来自网上，它是纯文本，可以先用记事本打开看看。
+   **Windows（新加，还没用真 AI 试过）：** 在本页点绿色的「Code」→「Download ZIP」，解压后双击文件夹里的 `start-windows.bat`。没装 Python 的话，它会告诉你去哪里装。Windows 可能会提醒这个文件来自网上，它是纯文本，可以先用记事本打开看看。
 
    **macOS、Linux：** 在本目录运行：
 
@@ -88,8 +88,8 @@ Windows 上还要注意两点：Antigravity 的沙箱只在较新的 Windows 11 
 | 额度用完时的等待和跳过 | 只有自动测试 |
 | Gemini CLI、Kimi CLI、OpenCode、Qwen Code、Ollama | 未实测（命令按官方文档写） |
 | 用 GPT（Codex CLI）和 Gemini（Antigravity）开圆桌，再做一张卡 | 2026-12-30 已实测：两份回答、互评、结论都正常；Gemini 写出文件，GPT 打开文件检查后通过 |
-| Windows | 新加的支持，还没在 Windows 上试过 |
-| Linux | 未实测 |
+| Windows | 2026-12-30 自动测试在 GitHub 的 Windows 机器上全部通过，包括启动文件、离线演示从讨论到成品、关掉窗口时停下正在干活的 AI。还没用真 AI 试过 |
+| Linux | 自动测试在 GitHub 的 Linux 机器上通过，还没用真 AI 试过 |
 
 自动测试：
 
