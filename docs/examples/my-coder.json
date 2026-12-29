@@ -1,0 +1,18 @@
+{
+  "id": "my-coder",
+  "adapter": {
+    "name": "My Coder",
+    "detect": ["mycoder", "--version"],
+    "login_check": ["mycoder", "login", "status"],
+    "run": ["mycoder", "exec", "--read-only", "--json"],
+    "run_edit": ["mycoder", "exec", "--write-here", "--json"],
+    "input": "stdin",
+    "output": {"mode": "jsonl", "field": "message.text"},
+    "capabilities": {"chat": true, "edit_files": true, "web": false, "draw": false},
+    "install_url": "https://example.com/mycoder/install",
+    "login_url": "https://example.com/mycoder/login",
+    "locations": ["/Applications/MyCoder.app/Contents/MacOS/mycoder", "~/.mycoder/bin/mycoder"],
+    "cost_note": "Signing in with an API key is billed per use; sign in with a subscription instead.",
+    "documentation": {"date": "2026-12-29", "command_url": "https://example.com/mycoder/cli"}
+  }
+}

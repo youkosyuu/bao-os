@@ -1,0 +1,14 @@
+{
+  "id": "my-ai",
+  "adapter": {
+    "name": "My AI",
+    "detect": ["my-ai", "--version"],
+    "login_check": ["my-ai", "auth", "status"],
+    "run": ["my-ai", "ask", "--no-tools", "{prompt}"],
+    "input": "argument",
+    "output": {"mode": "text"},
+    "capabilities": {"chat": true, "edit_files": false, "web": false, "draw": false},
+    "install_url": "https://example.com/my-ai/install",
+    "login_url": "https://example.com/my-ai/login"
+  }
+}
