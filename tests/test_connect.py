@@ -1,0 +1,137 @@
+import json
+import os
+import re
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from bao_os import connect
+from bao_os.server import Application
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class ConnectTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"))
+        self.addCleanup(directory.cleanup)
+        self.db = Path(directory.name) / "bao.sqlite3"
+        self.app = Application(ROOT, self.db)
+        self.addCleanup(self.app.close)
+        self.adapter = dict(self.app.adapters["echo"], name="本地测试")
+        self.adapter.pop("run_edit")
+        self.adapter["capabilities"] = dict(self.adapter["capabilities"], edit_files=False)
+
+    def call(self, method, path, body=None):
+        for verb, pattern, handler in connect.ROUTES:
+            match = re.fullmatch(pattern, path)
+            if method == verb and match:
+                return handler(self.app, match, body)
+        self.fail(path)
+
+    def test_import_requires_confirmation_and_try(self):
+        base = "/api/agents"
+        item = base + "/custom"
+        config = dict(self.adapter, detect=["must-not-execute"], login_check=["must-not-execute"])
+        status, imported = self.call("POST", base, dict(id="custom", adapter=config))
+        self.assertEqual(status, 201)
+        command = imported["command"]
+        self.assertEqual(command, [sys.executable, "-B", "-X", "utf8",
+                                   *(arg.replace("{app_root}", str(ROOT)) for arg in config["run"][1:])])
+        self.assertEqual(self.call("POST", item + "/enable", dict(enabled=True, command=command))[0], 409)
+        self.assertEqual(self.call("POST", item + "/try", dict(command=["wrong"]))[0], 409)
+        self.assertEqual(self.app.ask("custom", "hello")["status"], "unavailable")
+        with patch.object(connect, "run_agent", side_effect=AssertionError("unexpected launch")):
+            self.assertEqual(self.call("GET", item + "/status")[1]["detect"]["status"], "ok")
+        self.assertEqual(self.call("POST", item + "/try", dict(command=command))[1]["answer"], "你好，离线演示已就绪。")
+        self.assertTrue(self.call("POST", item + "/enable", dict(enabled=True, command=command))[1]["enabled"])
+        self.assertEqual(self.app.ask("custom", "hello")["answer"], "hello")
+        exported = self.call("GET", item + "/export")[1]
+        self.assertEqual(json.loads(exported.data), dict(id="custom", adapter=config))
+        second = Application(ROOT, self.db)
+        self.addCleanup(second.close)
+        self.assertIn("custom", connect.enabled(second))
+
+    def test_draft_is_saved_only_after_matching_trial(self):
+        base = "/api/agents"
+        draft = dict(id="custom", adapter=self.adapter, command=self.adapter["run"])
+        with patch.object(connect, "run_agent", side_effect=AssertionError("unexpected launch")):
+            status, preview = self.call("POST", base + "/try-draft", draft)
+        self.assertEqual(status, 409)
+        self.assertEqual(preview["command"][0], sys.executable)
+        draft["command"] = preview["command"]
+        status, response = self.call("POST", base + "/try-draft", draft)
+        self.assertEqual(status, 200)
+        self.assertNotIn("custom", self.app.adapters)
+        draft["trial"] = response["trial"]
+        self.assertEqual(self.call("POST", base, draft)[0], 409)
+        draft["confirmed"] = True
+        changed = dict(draft, adapter=dict(self.adapter, name="changed"))
+        self.assertEqual(self.call("POST", base, changed)[0], 409)
+        self.assertEqual(self.call("POST", base, draft)[0], 201)
+
+    def test_import_approves_the_resolved_executable(self):
+        base = "/api/agents"
+        item = base + "/custom"
+        script = self.db.parent / "first"
+        replacement = self.db.parent / "second"
+        for executable in (script, replacement):
+            executable.write_text("#!/bin/sh\nprintf 'local reply'\n")
+            executable.chmod(0o700)
+        config = dict(self.adapter, run=["missing-bao-test-command"], locations=[str(script)])
+        status, preview = self.call("POST", base, dict(id="custom", adapter=config))
+        self.assertEqual(status, 201)
+        self.assertEqual(preview["command"], [str(script)])
+        with patch.object(connect, "run_agent", side_effect=AssertionError("unexpected launch")):
+            self.assertEqual(self.call("POST", item + "/try", dict(command=config["run"]))[0], 409)
+        self.assertEqual(self.call("POST", item + "/try", dict(command=[str(script)]))[1]["answer"],
+                         "local reply")
+        self.assertTrue(self.call("POST", item + "/enable", dict(enabled=True, command=[str(script)]))[1]["enabled"])
+        self.assertEqual(self.app.ask("custom", "hello")["answer"], "local reply")
+        self.app.adapters["custom"]["locations"] = [str(replacement)]
+        self.assertEqual(self.app.ask("custom", "hello")["status"], "unavailable")
+        self.assertEqual(self.call("POST", item + "/enable", dict(enabled=True, command=[str(script)]))[0], 409)
+        self.assertEqual(self.call("POST", item + "/enable", dict(enabled=True, command=[str(replacement)]))[0], 409)
+
+    def test_builtins_and_edit_command_approval(self):
+        base = "/api/agents"
+        agents = {item["id"]: item for item in self.call("GET", base)[1]["agents"]}
+        self.assertEqual(set(agents), {"echo", "organize", "claude-code", "codex", "agy",
+                                      "gemini", "opencode", "qwen", "kimi", "ollama"})
+        self.assertTrue(agents["codex"]["cost_note"])
+        item = base + "/codex"
+        body = dict(enabled=True, command=agents["codex"]["command"])
+        self.assertEqual(self.call("POST", item + "/enable", body)[0], 409)
+        body["edit_command"] = agents["codex"]["edit_command"]
+        self.assertTrue(self.call("POST", item + "/enable", body)[1]["enabled"])
+        with patch.object(connect, "run_agent", return_value={"status": "ok"}) as run:
+            self.assertEqual(self.app.ask("codex", "test", cwd=ROOT, edit=True)["status"], "ok")
+            self.assertEqual(run.call_args.args[1], "run_edit")
+            self.assertEqual(run.call_args.kwargs["cwd"], ROOT)
+            self.app.ask("codex", "test")
+            self.assertEqual(run.call_args.args[1], "run")
+            self.assertEqual(self.app.ask("codex", "test", edit=True)["status"], "unavailable")
+        self.app.adapters["codex"]["run_edit"] = ["changed"]
+        updated = {item["id"]: item for item in self.call("GET", base)[1]["agents"]}
+        self.assertFalse(updated["codex"]["enabled"])
+
+    def test_scan_keeps_commands_from_imports_inert(self):
+        base = "/api/agents"
+        self.call("POST", base, dict(id="custom", adapter=self.adapter))
+
+        def fake_run(adapter, operation, **options):
+            self.assertNotEqual(adapter["name"], self.adapter["name"])
+            self.assertNotEqual(operation, "run")
+            ok = adapter["name"] in ("回声演示", "Codex CLI")
+            return dict(status="ok" if ok else "error", stdout="", stderr="")
+
+        with patch.object(connect, "run_agent", side_effect=fake_run):
+            code, listing = self.call("POST", base + "/scan", {})
+        self.assertEqual(code, 200)
+        statuses = {item["id"]: item["state"] for item in listing["agents"]}
+        self.assertEqual(statuses["custom"], "login")
+        self.assertEqual(statuses["echo"], "ready")
+        self.assertEqual(statuses["codex"], "ready")
+        self.assertEqual(statuses["ollama"], "missing")
