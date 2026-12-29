@@ -37,7 +37,8 @@
   "locations": [
     "/Applications/Gemini.app/Contents/Helpers/agy",
     "/Applications/Antigravity.app/Contents/Resources/app/bin/agy",
-    "~/.antigravity/antigravity-cli/bin/agy"
+    "~/.antigravity/antigravity-cli/bin/agy",
+    "~/AppData/Local/agy/bin/agy.exe"
   ],
   "cost_note": "该命令关闭 Google AI 额外积分。",
   "run_edit": [

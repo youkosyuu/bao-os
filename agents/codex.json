@@ -35,7 +35,8 @@
   },
   "cost_note": "API 密钥和额外积分可能收费。请用 ChatGPT 登录并在用量设置里关闭自动充值。",
   "locations": [
-    "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
+    "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+    "~/AppData/Local/Programs/OpenAI/Codex/bin/codex.exe"
   ],
   "run_edit": [
     "codex",
