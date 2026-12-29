@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timezone
 
+from . import system
 from .adapters import load_adapters, validate_adapter
 from .runner import command_template, resolve_executable, run_agent
 
@@ -27,6 +28,8 @@ CREATE TABLE IF NOT EXISTS agent_state (
 API = "/api/agents"
 ID = r"[a-z][a-z0-9_-]{0,47}"
 ITEM = API + rf"/({ID})"
+# Tools built on Node.js need longer for their first start on Windows.
+PROBE_SECONDS = 20 if system.WINDOWS else 5
 PROMPT = "请只回复一句问候，不调用工具，不访问文件。"
 
 
@@ -137,7 +140,7 @@ def probe(app, agent_id, adapter, timeout):
                 detect=detect, login_check=login, quota=usage)
 
 
-def get_status(app, agent_id, *, timeout=5):
+def get_status(app, agent_id, *, timeout=PROBE_SECONDS):
     with app.connect_lock:
         adapter = app.adapters[agent_id]
     return probe(app, agent_id, adapter, timeout)
@@ -153,7 +156,7 @@ def scan(app, match, body):
         with app.connect_lock:
             entries = list(app.adapters.items())
         with ThreadPoolExecutor(max_workers=max(1, len(entries))) as pool:
-            results = list(pool.map(lambda entry: probe(app, *entry, 5), entries))
+            results = list(pool.map(lambda entry: probe(app, *entry, PROBE_SECONDS), entries))
         with app.connect_lock, closing(app.store.connect()) as db, db:
             for (key, adapter), result in zip(entries, results):
                 if app.adapters.get(key) is not adapter:
@@ -192,7 +195,7 @@ def run_connection(app, key, adapter, *, prompt, cwd, timeout, cancel, edit=Fals
             "policies": [{"action": "tool.use", "resource": "*", "effect": "deny"}],
         })}
     if key == "ollama" and env is not None:
-        check = run_agent(adapter, "login_check", cwd=cwd, timeout=min(timeout, 5),
+        check = run_agent(adapter, "login_check", cwd=cwd, timeout=min(timeout, PROBE_SECONDS),
                           cancel=cancel, env=env)
         if check["status"] != "ok":
             return check

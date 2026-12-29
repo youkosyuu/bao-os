@@ -21,7 +21,7 @@ def validate_adapter(data):
             raise ValueError(f"{field} cannot interpolate a prompt")
     locations = data.get("locations", [])
     if not isinstance(locations, list) or not all(
-        isinstance(path, str) and path.startswith(("/", "~/")) and "\0" not in path
+        isinstance(path, str) and re.match(r"/|~/|[A-Za-z]:[\\/]", path) and "\0" not in path
         for path in locations
     ):
         raise ValueError("invalid locations")

@@ -1,12 +1,13 @@
 import json
 import math
 import os
-import shutil
-import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
+
+from . import system
 
 
 def parse_answer(stdout, output):
@@ -35,14 +36,13 @@ def resolve_executable(adapter, operation):
     program = adapter[operation][0]
     if program == "@python":
         return program
-    found = shutil.which(program)
+    found = system.find(program)
     if found or os.path.dirname(program):
         return found
-    candidates = [Path(directory).expanduser() / program for directory in
-                  ("~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin")]
+    candidates = [Path(directory).expanduser() / program for directory in system.PROGRAM_FOLDERS]
     if program == adapter.get("run", [None])[0]:
         candidates.extend(Path(path).expanduser() for path in adapter.get("locations", []))
-    return next((str(path) for path in candidates if shutil.which(path)), None)
+    return next(filter(None, (system.find(str(path)) for path in candidates)), None)
 
 
 def command_template(adapter, operation):
@@ -57,7 +57,7 @@ def command_template(adapter, operation):
 def expand_command(command, program):
     app_root = str(Path(__file__).resolve().parents[1])
     args = [arg.replace("{app_root}", app_root) for arg in command[1:]]
-    prefix = [sys.executable, "-B", "-X", "utf8"] if program == "@python" else [program]
+    prefix = [sys.executable, "-B", "-X", "utf8"] if program == "@python" else system.launcher(program)
     return prefix + args
 
 
@@ -81,16 +81,31 @@ def run_agent(adapter, operation="run", *, prompt="", cwd=None, timeout=60, canc
             input_data = prompt.encode("utf-8")
         else:
             argv[argv.index("{prompt}")] = prompt
+    refused = system.refusal(argv) if system.WINDOWS else None
+    if refused:
+        result.update(status="error", error=refused)
+        return result
     deadline = time.monotonic() + timeout
+    stdin = subprocess.PIPE if input_data is not None else subprocess.DEVNULL
+    held = None
     try:
+        if system.WINDOWS and input_data is not None:
+            # Writing to a pipe blocks there until the program reads, so a stuck program could never be stopped.
+            stdin = held = tempfile.TemporaryFile()
+            held.write(input_data)
+            held.seek(0)
+            input_data = None
         process = subprocess.Popen(
-            argv, cwd=cwd, env=env, shell=False, start_new_session=True,
-            stdin=subprocess.PIPE if input_data is not None else subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            argv, cwd=cwd, env=env, shell=False, stdin=stdin,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, **system.own_group(),
         )
+        system.adopt(process)
     except (OSError, ValueError) as exc:
         result.update(status="error", error=str(exc))
         return result
+    finally:
+        if held is not None:
+            held.close()
     status = "ok"
     try:
         while True:
@@ -108,17 +123,17 @@ def run_agent(adapter, operation="run", *, prompt="", cwd=None, timeout=60, canc
                 input_data = None
     finally:
         if status != "ok" or sys.exc_info()[0] is not None:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            system.kill_tree(process)
             try:
                 stdout, stderr = process.communicate(timeout=1)
             except subprocess.TimeoutExpired as exc:
                 stdout, stderr = exc.output or b"", exc.stderr or b""
-                process.stdout.close()
-                process.stderr.close()
+                if not system.WINDOWS:  # There a reading thread still holds them, and closing would wait for it.
+                    process.stdout.close()
+                    process.stderr.close()
                 process.wait()
+    if system.WINDOWS:
+        stdout, stderr = stdout.replace(b"\r\n", b"\n"), stderr.replace(b"\r\n", b"\n")
     result.update(status=status, stdout=stdout.decode("utf-8", "replace"),
                   stderr=stderr.decode("utf-8", "replace"), returncode=process.returncode)
     if status != "ok":

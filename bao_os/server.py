@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import quote
 
-from . import connect, discuss, memory, work
+from . import connect, discuss, memory, system, work
 from .adapters import load_adapters
 from .store import Store
 
@@ -242,6 +242,8 @@ class Handler(BaseHTTPRequestHandler):
 class Server(ThreadingHTTPServer):
     # One page load asks for all its files at once; the default queue of 5 drops some of them.
     request_queue_size = 64
+    # On Windows this option would let another program take over the same port.
+    allow_reuse_address = not system.WINDOWS
 
     def get_request(self):
         connection, address = super().get_request()

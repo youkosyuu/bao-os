@@ -13,7 +13,8 @@ def main():
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--no-browser", action="store_true")
     options = parser.parse_args()
-    os.umask(0o077)
+    os.umask(0o077)  # On Windows the user's own folder is already closed to other users.
+    os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")  # Windows: never run a program from the current folder.
     options.data_dir.mkdir(parents=True, exist_ok=True)
     root = Path(__file__).resolve().parent.parent
     app = Application(root, options.data_dir / "runs.sqlite3")

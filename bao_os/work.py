@@ -6,7 +6,7 @@ from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from urllib.parse import unquote
 
-from . import connect, discuss, memory
+from . import connect, discuss, memory, system
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS plan (
@@ -110,10 +110,10 @@ def _directory(app, plan_id, position):
 def _files(directory):
     files = []
     for parent, dirs, names in os.walk(directory):
-        dirs[:] = [name for name in dirs if not (Path(parent) / name).is_symlink()]
+        dirs[:] = [name for name in dirs if not system.is_link(Path(parent) / name)]
         for name in names:
             path = Path(parent) / name
-            if not path.is_symlink() and path.is_file():
+            if not system.is_link(path) and path.is_file():
                 files.append(path.relative_to(directory).as_posix())
     return sorted(files)
 
@@ -557,6 +557,11 @@ def _download(app, match, body):
     parts = unquote(match[3]).split("/")
     if any(part in {"", ".", ".."} or "\x00" in part for part in parts):
         raise FileNotFoundError(match[3])
+    if os.open not in os.supports_dir_fd:
+        try:
+            return 200, File(system.read_inside(app.data_dir, ["work", str(key[0]), str(key[1]), *parts]), parts[-1])
+        except (OSError, ValueError) as exc:
+            raise FileNotFoundError(match[3]) from exc
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
     try:
         with ExitStack() as stack:
