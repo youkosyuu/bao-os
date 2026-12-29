@@ -10,9 +10,13 @@ It never signs in to any AI for you and needs no API key. Every question goes to
 
 ## Start in three steps
 
-You need Python 3.9 or newer on macOS or Linux (Windows is not supported yet). Bao OS uses only the Python standard library; there is nothing else to install.
+You need Python 3.9 or newer on macOS, Windows or Linux. Bao OS uses only the Python standard library; there is nothing else to install.
 
-1. **Start it.** In this folder, run:
+1. **Start it.**
+
+   **Windows (new, not tested on Windows yet):** click the green **Code** button on this page, then **Download ZIP**. Unpack it and double-click `start-windows.bat` in the folder. If Python is missing, it tells you where to get it. Windows may warn that the file came from the internet; it is plain text, so you can read it in Notepad first.
+
+   **macOS, Linux:** in this folder, run:
 
    ```sh
    python3 -B -m bao_os
@@ -45,6 +49,8 @@ Switch the interface language (简体中文 / English) and light or dark look in
 | Antigravity (`agy`) | The command always sets `useG1Credits:false`, so Google AI extra credits are not used. Sandbox to answer, with writing files and running commands denied; `accept-edits` mode to change files, also without running commands | Greeting answered on 2026-12-29 |
 | Gemini CLI, Kimi CLI, OpenCode, Qwen Code, Ollama | Answer questions only; never change files | Not installed on the test machine, not tested |
 
+Two more things on Windows. Antigravity's sandbox works only on recent versions of Windows 11; elsewhere only the deny rules in the command remain ([official page](https://antigravity.google/docs/sandbox)). Codex may need its [Windows sandbox](https://learn.chatgpt.com/docs/windows/windows-sandbox) set up in the original tool before it can write files.
+
 The command options come from each tool's official documentation. The check list with links is in [docs/cli-connections.md](docs/cli-connections.md) (Chinese), and the real-machine test is in [docs/local-cli-smoke.md](docs/local-cli-smoke.md) (Chinese).
 
 **Any other tool** that answers one question in the terminal can be connected, in one of two ways:
@@ -69,7 +75,7 @@ Also note that Codex reads your own global instructions, so its answers may use 
 
 ## How far it has been tested
 
-Recorded on 2026-12-29 on one macOS computer.
+Recorded on 2026-12-29 on one macOS computer unless noted.
 
 | What | Status |
 | --- | --- |
@@ -81,6 +87,8 @@ Recorded on 2026-12-29 on one macOS computer.
 | Asking on, pausing and resuming a roundtable | Tested |
 | Waiting for quota and skipping | Automated tests only |
 | Gemini CLI, Kimi CLI, OpenCode, Qwen Code, Ollama | Not tested (commands written from official docs) |
+| A roundtable with GPT (Codex CLI) and Gemini (Antigravity), then one card | Tested on 2026-12-30: two answers, reviews and a conclusion; Gemini wrote the file, and GPT opened it and accepted it |
+| Windows | New; not tested on Windows yet |
 | Linux | Not tested |
 
 Automated tests:
@@ -98,7 +106,7 @@ Taken from each project's GitHub page on 2026-12-29. Only what those pages show 
 | What it is | A local web app: roundtable plus work cards | A desktop "Cowork" app where AI agents read files, write code, browse, make images and automate tasks on your computer | A mainly command-line multi-agent orchestrator, described as "beta software" |
 | Licence | MIT | Apache-2.0 | MIT |
 | Stack and install | Python standard library, no dependencies, opens in your browser | Electron desktop app; download from Releases or `brew install aionui` | Rust; install script or `cargo install`, plus a local web UI |
-| Platforms | macOS, Linux | macOS, Windows, Linux | macOS, Linux x86_64; Windows through WSL |
+| Platforms | macOS, Windows, Linux | macOS, Windows, Linux | macOS, Linux x86_64; Windows through WSL |
 | How models are used | Only through the original CLI tools you signed in to; no API keys | Built-in agent engine that takes an API key; can also detect and drive 20+ CLI agents, including Claude Code, Codex, Gemini CLI and Antigravity | Runs the official CLIs, does not proxy model APIs, no provider API keys; Claude Code, Codex, `agy`, Grok experimental |
 | Several AIs together | Each answers, each reviews another's answer, one concludes; the conclusion becomes cards, you press Start, one AI does each card and another checks it | Team mode: a Leader agent splits subtasks among teammate agents with a shared workspace and task board | `council`: independent answers, anonymized peer review, a chairman's synthesis; also `review` (audits a Git diff) and `conduct`/`auto` (splits work, runs checks, another model reviews) |
 | Other features | Memory shared by all AIs; Chinese and English interface. Quota display is wired up, but no built-in connection has a quota command yet | Remote web access, Telegram and other chat apps, scheduled tasks, central MCP management | MCP server, quota command |

@@ -10,9 +10,13 @@ Bao OS 是一个在自己电脑上运行的小程序，让你已经装好、登�
 
 ## 三步开始
 
-需要 Python 3.9 或更新版本，支持 macOS 和 Linux（暂不支持 Windows）。只用 Python 标准库，不用另装依赖。
+需要 Python 3.9 或更新版本，支持 macOS、Windows 和 Linux。只用 Python 标准库，不用另装依赖。
 
-1. **启动。** 在本目录运行：
+1. **启动。**
+
+   **Windows（新加，还没在 Windows 上试过）：** 在本页点绿色的「Code」→「Download ZIP」，解压后双击文件夹里的 `start-windows.bat`。没装 Python 的话，它会告诉你去哪里装。Windows 可能会提醒这个文件来自网上，它是纯文本，可以先用记事本打开看看。
+
+   **macOS、Linux：** 在本目录运行：
 
    ```sh
    python3 -B -m bao_os
@@ -45,6 +49,8 @@ Bao OS 是一个在自己电脑上运行的小程序，让你已经装好、登�
 | Antigravity（`agy`） | 命令里写死 `useG1Credits:false`，不动用 Google AI 额外积分；回答用沙箱并禁止写文件和跑命令，改文件用 `accept-edits` 模式、同样禁止跑命令 | 2026-12-29 试问通过 |
 | Gemini CLI、Kimi CLI、OpenCode、Qwen Code、Ollama | 只用来回答问题，不改文件 | 本机没装，未实测 |
 
+Windows 上还要注意两点：Antigravity 的沙箱只在较新的 Windows 11 上有效，在别的版本上只剩命令里写明的禁止规则（[官方说明](https://antigravity.google/docs/sandbox)）；Codex 第一次写文件前，可能要先在原版里设好它的 [Windows 沙箱](https://learn.chatgpt.com/docs/windows/windows-sandbox)。
+
 每款工具的命令参数来自它的官方文档，核对记录和网址见 [docs/cli-connections.md](docs/cli-connections.md)，真机试问记录见 [docs/local-cli-smoke.md](docs/local-cli-smoke.md)。
 
 **别的工具**：只要它能在终端里「问一句、答一句」，就能接。有两种办法：
@@ -69,7 +75,7 @@ Bao OS 是一个在自己电脑上运行的小程序，让你已经装好、登�
 
 ## 验证到哪一步
 
-以下为 2026-12-29 在一台 macOS 电脑上的记录。
+除注明的以外，以下为 2026-12-29 在一台 macOS 电脑上的记录。
 
 | 内容 | 状态 |
 | --- | --- |
@@ -81,6 +87,8 @@ Bao OS 是一个在自己电脑上运行的小程序，让你已经装好、登�
 | 圆桌里的追问、暂停和继续 | 已实测 |
 | 额度用完时的等待和跳过 | 只有自动测试 |
 | Gemini CLI、Kimi CLI、OpenCode、Qwen Code、Ollama | 未实测（命令按官方文档写） |
+| 用 GPT（Codex CLI）和 Gemini（Antigravity）开圆桌，再做一张卡 | 2026-12-30 已实测：两份回答、互评、结论都正常；Gemini 写出文件，GPT 打开文件检查后通过 |
+| Windows | 新加的支持，还没在 Windows 上试过 |
 | Linux | 未实测 |
 
 自动测试：
@@ -98,7 +106,7 @@ python3 -B run_tests.py
 | 是什么 | 本机网页小程序，圆桌讨论加分工卡 | 桌面「Cowork」应用，让 AI 代理在你电脑上读文件、写代码、上网、做图、跑自动任务 | 命令行为主的多代理编排工具，自称「beta」 |
 | 许可证 | MIT | Apache-2.0 | MIT |
 | 技术和安装 | Python 标准库，免安装依赖，浏览器打开 | Electron 桌面应用，从发布页下载或 `brew install aionui` | Rust，安装脚本或 `cargo install`，另有本机网页界面 |
-| 平台 | macOS、Linux | macOS、Windows、Linux | macOS、Linux x86_64，Windows 需 WSL |
+| 平台 | macOS、Windows、Linux | macOS、Windows、Linux | macOS、Linux x86_64，Windows 需 WSL |
 | 怎么用模型 | 只调用你已登录的原版命令行工具，不收 API 密钥 | 自带代理引擎，可粘贴 API 密钥；也能自动检测并驱动 Claude Code、Codex、Gemini CLI、Antigravity 等二十多种命令行代理 | 调用官方命令行工具，不代理模型 API，不收服务商 API 密钥；支持 Claude Code、Codex、`agy`，Grok 为实验性 |
 | 多 AI 一起做事 | 各自回答、每家评另一家、一家写结论；结论拆成分工卡，你点开工，一家做、另一家检查 | Team 模式：Leader 代理拆子任务交给队友代理，共享工作区和任务板 | council：独立回答、匿名互评、主席汇总；还有 `review`（审 Git diff）和 `conduct`/`auto`（拆活、跑检查、另一家审） |
 | 别的功能 | 所有 AI 共用的记忆、中英文界面；额度显示已留接口，自带接入都还没有配置额度命令 | 远程网页访问、Telegram 等聊天接入、定时任务、MCP 统一管理 | MCP 服务、额度命令 |

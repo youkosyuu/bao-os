@@ -13,7 +13,7 @@ python3 -B -m bao_os --no-browser --data-dir /tmp/bao-dev   # 用临时数据目
 python3 -B run_tests.py                                     # 全部测试
 ```
 
-需要 Python 3.9 或更新版本，macOS 或 Linux。不要引入第三方依赖：后端只用 Python 标准库，前端只用原生 JavaScript 和 CSS。
+需要 Python 3.9 或更新版本，macOS、Windows 或 Linux。只有 Windows 不一样的地方都写在 `bao_os/system.py`。Windows 上把 `python3` 换成 `py`。不要引入第三方依赖：后端只用 Python 标准库，前端只用原生 JavaScript 和 CSS。
 
 ### 代码在哪里
 
@@ -22,6 +22,7 @@ python3 -B run_tests.py                                     # 全部测试
 | 改什么 | 文件 | 测试 |
 | --- | --- | --- |
 | 接入 AI | `bao_os/connect.py`、`adapters.py`、`runner.py`、`agents/` | `tests/test_connect.py` |
+| Windows 的差异 | `bao_os/system.py`、`start-windows.bat` | `tests/test_system.py` |
 | 圆桌讨论 | `bao_os/discuss.py` | `tests/test_discuss.py` |
 | 分工卡 | `bao_os/work.py` | `tests/test_work.py` |
 | 记忆 | `bao_os/memory.py` | `tests/test_memory.py` |
@@ -53,7 +54,7 @@ python3 -B -m bao_os --no-browser --data-dir /tmp/bao-dev   # start with a throw
 python3 -B run_tests.py                                     # all tests
 ```
 
-You need Python 3.9 or newer on macOS or Linux. Do not add third-party dependencies: the back end uses only the Python standard library, the front end only plain JavaScript and CSS.
+You need Python 3.9 or newer on macOS, Windows or Linux. Whatever only Windows does differently is in `bao_os/system.py`. On Windows, type `py` instead of `python3`. Do not add third-party dependencies: the back end uses only the Python standard library, the front end only plain JavaScript and CSS.
 
 ### Where the code is
 
@@ -62,6 +63,7 @@ The module layout and the files each module owns are in the "模块约定" (modu
 | Area | Files | Tests |
 | --- | --- | --- |
 | Connecting AIs | `bao_os/connect.py`, `adapters.py`, `runner.py`, `agents/` | `tests/test_connect.py` |
+| What Windows does differently | `bao_os/system.py`, `start-windows.bat` | `tests/test_system.py` |
 | Roundtable | `bao_os/discuss.py` | `tests/test_discuss.py` |
 | Work cards | `bao_os/work.py` | `tests/test_work.py` |
 | Memory | `bao_os/memory.py` | `tests/test_memory.py` |

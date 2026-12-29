@@ -18,7 +18,7 @@ Bao OS 是单用户、本机运行的程序。下面是它保护什么、不保�
 - 页面使用严格的内容安全策略，禁止行内脚本；来自 AI、接入文件和用户的文字先转义再显示。
 - 一款接入启用前，展示完整命令请用户确认；命令变了就自动停用。
 - 回答问题在空文件夹里运行；分工卡的文件只能在该卡文件夹里下载。
-- 不读取、不保存登录凭据或 API 密钥；数据目录以仅本人可读写的权限创建。
+- 不读取、不保存登录凭据或 API 密钥；数据目录以仅本人可读写的权限创建；Windows 上默认的数据目录靠你的用户文件夹保护，用 `--data-dir` 另选的文件夹沿用所在位置的权限。
 
 **它不防的：**
 
@@ -45,7 +45,7 @@ Bao OS is a single-user program that runs on your own computer. This is what it 
 - Pages use a strict Content Security Policy with no inline scripts. Text from AIs, connection files and users is escaped before it is shown.
 - Before a connection is turned on, the full command is shown for the user to confirm. If the command changes, it is turned off.
 - Questions run in an empty folder. Card files can be downloaded only from inside that card's folder.
-- It never reads or stores sign-in credentials or API keys. The data folder is created readable and writable by you only.
+- It never reads or stores sign-in credentials or API keys. The data folder is created readable and writable by you only. On Windows the default folder is protected by your user profile, and a folder chosen with `--data-dir` keeps the access rules of the place it is in.
 
 **What it does not protect against:**
 
