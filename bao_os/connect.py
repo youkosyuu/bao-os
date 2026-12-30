@@ -24,7 +24,8 @@ CREATE TABLE IF NOT EXISTS agent_state (
     tried_ok INTEGER NOT NULL DEFAULT 0,
     tried_command TEXT,
     error_code TEXT,
-    blocking_code TEXT
+    blocking_code TEXT,
+    settings_mode TEXT NOT NULL DEFAULT 'isolated'
 );
 """
 API = "/api/agents"
@@ -35,6 +36,8 @@ PROBE_SECONDS = 20 if system.WINDOWS else 5
 PROMPT = "请只回复一句问候，不调用工具，不访问文件。"
 TRANSIENT_ERRORS = frozenset({"DETECT_TIMEOUT", "DETECT_FAILED", "AUTH_CHECK_FAILED"})
 RELIABLE_STATES = frozenset({"ready", "login"})
+SETTINGS_AGENT = "claude-code"
+SETTINGS_MODES = ("isolated", "user")
 
 
 def resume(app):
@@ -56,6 +59,8 @@ def resume(app):
             db.execute("ALTER TABLE agent_state ADD COLUMN blocking_code TEXT")
             db.execute("""UPDATE agent_state SET blocking_code='AUTH_REQUIRED'
                           WHERE state='login' AND error_code='AUTH_REQUIRED'""")
+        if "settings_mode" not in columns:
+            db.execute("ALTER TABLE agent_state ADD COLUMN settings_mode TEXT NOT NULL DEFAULT 'isolated'")
         for key in {"echo", "organize"} & app.builtins:
             db.execute(
                 """INSERT INTO agent_state
@@ -92,10 +97,46 @@ def quota_values(adapter, result):
     return values
 
 
-def connection_commands(app, key, adapter):
+def settings_mode(app, key, db=None):
+    if key != SETTINGS_AGENT:
+        return "isolated"
+    if db is None:
+        with closing(app.store.connect()) as connection:
+            row = connection.execute(
+                "SELECT settings_mode FROM agent_state WHERE agent_id=?", (key,)
+            ).fetchone()
+    else:
+        row = db.execute("SELECT settings_mode FROM agent_state WHERE agent_id=?", (key,)).fetchone()
+    return row["settings_mode"] if row and row["settings_mode"] in SETTINGS_MODES else "isolated"
+
+
+def adapter_for_mode(key, adapter, mode):
+    if key != SETTINGS_AGENT or mode != "user":
+        return adapter
+    effective = dict(adapter)
+    for field in ("login_check", "run", "run_edit"):
+        if field in adapter:
+            command = list(adapter[field])
+            if "--setting-sources" in command:
+                index = command.index("--setting-sources")
+                if index + 1 < len(command):
+                    command[index + 1] = "user"
+                else:
+                    command.append("user")
+            else:
+                command[1:1] = ["--setting-sources", "user"]
+            effective[field] = command
+    return effective
+
+
+def _commands_for(app, key, adapter):
     if key in app.builtins:
         return adapter["run"], adapter.get("run_edit")
     return command_template(adapter, "run"), command_template(adapter, "run_edit")
+
+
+def connection_commands(app, key, adapter):
+    return _commands_for(app, key, adapter_for_mode(key, adapter, settings_mode(app, key)))
 
 
 def command_approval(command, edit_command):
@@ -130,10 +171,12 @@ def agent(app, key):
     adapter = app.adapters[key]
     with closing(app.store.connect()) as db:
         row = db.execute("SELECT * FROM agent_state WHERE agent_id=?", (key,)).fetchone()
-    command, edit_command = connection_commands(app, key, adapter)
+    mode = row["settings_mode"] if row and key == SETTINGS_AGENT and row["settings_mode"] in SETTINGS_MODES else "isolated"
+    effective = adapter_for_mode(key, adapter, mode)
+    command, edit_command = _commands_for(app, key, effective)
     approved = bool(command and ("run_edit" not in adapter or edit_command)
                     and row and row["approved_command"] == command_approval(command, edit_command))
-    return dict(id=key, builtin=key in app.builtins, command=command,
+    item = dict(id=key, builtin=key in app.builtins, command=command,
                 edit_command=edit_command,
                 state=row["state"] if row else "unchecked", approved=approved,
                 error_code=row["error_code"] if row else None,
@@ -141,6 +184,9 @@ def agent(app, key):
                 quota=quota(app, key), **{field: adapter.get(field) for field in (
                     "name", "capabilities", "install_url", "login_url", "tested",
                     "documentation", "cost_note")})
+    if key == SETTINGS_AGENT:
+        item["settings_mode"] = mode
+    return item
 
 
 def enabled(app, capability="chat"):
@@ -375,7 +421,8 @@ def probe(app, agent_id, adapter, timeout):
 def get_status(app, agent_id, *, timeout=PROBE_SECONDS):
     with app.connect_lock:
         adapter = app.adapters[agent_id]
-    result = probe(app, agent_id, adapter, timeout)
+        effective = adapter_for_mode(agent_id, adapter, settings_mode(app, agent_id))
+    result = probe(app, agent_id, effective, timeout)
     result.pop("auth_failed", None)
     return result
 
@@ -388,12 +435,15 @@ def listing(app, match, body):
 def scan(app, match, body):
     with app.scan_lock:
         with app.connect_lock:
-            entries = [(key, adapter, _snapshot(app, key, adapter))
-                       for key, adapter in app.adapters.items()]
+            entries = []
+            for key, adapter in app.adapters.items():
+                mode = settings_mode(app, key)
+                effective = adapter_for_mode(key, adapter, mode)
+                entries.append((key, adapter, effective, mode, _snapshot(app, key, adapter)))
         with ThreadPoolExecutor(max_workers=max(1, len(entries))) as pool:
-            results = list(pool.map(lambda entry: probe(app, entry[0], entry[1], PROBE_SECONDS), entries))
+            results = list(pool.map(lambda entry: probe(app, entry[0], entry[2], PROBE_SECONDS), entries))
         with app.connect_lock, closing(app.store.connect()) as db, db:
-            for (key, adapter, snapshot), result in zip(entries, results):
+            for (key, adapter, effective, mode, snapshot), result in zip(entries, results):
                 if app.adapters.get(key) is not adapter:
                     continue
                 if snapshot[0] != _generation(app, key):
@@ -418,7 +468,7 @@ def scan(app, match, body):
                     continue
                 if result["quota"] is not None:
                     app.quota_cache[key] = time.monotonic(), result["quota"]
-                command, edit_command = connection_commands(app, key, adapter)
+                command, edit_command = _commands_for(app, key, effective)
                 previous = db.execute(
                     """SELECT state, tried_ok, tried_command, approved_command, blocking_code
                        FROM agent_state WHERE agent_id=?""",
@@ -456,6 +506,10 @@ def scan(app, match, body):
                         state, error_code = "login", "AUTH_REQUIRED"
                     elif login is not None and login["status"] != "ok":
                         state, error_code = "error", "AUTH_CHECK_FAILED"
+                    elif key == SETTINGS_AGENT:
+                        tried = bool(previous and previous["tried_ok"] and command
+                                     and previous["tried_command"] == json.dumps(command))
+                        state, error_code = ("ready" if tried else "unverified"), None
                     else:
                         tried = (login is None and previous
                                  and previous["tried_ok"] and command
@@ -496,7 +550,10 @@ def status(app, match, body):
 def run_connection(app, key, adapter, *, prompt, cwd, timeout, cancel, edit=False, command=None):
     env = local_environment(app, key)
     with app.connect_lock:
-        snapshot = _snapshot(app, key, adapter) if app.adapters.get(key) is adapter else None
+        current = app.adapters.get(key) is adapter
+        snapshot = _snapshot(app, key, adapter) if current else None
+        mode = settings_mode(app, key) if current else None
+        effective = adapter_for_mode(key, adapter, mode)
     if adapter["run"][0] == "@python":
         env = {**os.environ, "PYTHONPATH": str(app.root.resolve())}
     if key == "opencode" and key in app.builtins:
@@ -505,12 +562,12 @@ def run_connection(app, key, adapter, *, prompt, cwd, timeout, cancel, edit=Fals
             "policies": [{"action": "tool.use", "resource": "*", "effect": "deny"}],
         })}
     if key == "ollama" and env is not None:
-        check = run_agent(adapter, "login_check", cwd=cwd, timeout=min(timeout, PROBE_SECONDS),
+        check = run_agent(effective, "login_check", cwd=cwd, timeout=min(timeout, PROBE_SECONDS),
                           cancel=cancel, env=env)
         if check["status"] != "ok":
             return check
     operation = "run_edit" if edit else "run"
-    result = run_agent(adapter, operation, prompt=prompt, cwd=cwd, timeout=timeout, cancel=cancel,
+    result = run_agent(effective, operation, prompt=prompt, cwd=cwd, timeout=timeout, cancel=cancel,
                        env=env, command=command)
     result = classify_result(result, operation)
     if result.get("error_code") == "QUOTA_EXHAUSTED":
@@ -523,7 +580,8 @@ def try_agent(app, match, body):
     key = match[1]
     with app.connect_lock:
         adapter = app.adapters[key]
-        command, _ = connection_commands(app, key, adapter)
+        effective = adapter_for_mode(key, adapter, settings_mode(app, key))
+        command, _ = _commands_for(app, key, effective)
         if command is None or body.get("command") != command:
             return 409, {"error": "请先确认当前完整命令", "command": command}
         snapshot = _snapshot(app, key, adapter)
@@ -564,7 +622,7 @@ def enable(app, match, body):
                        or body.get("command") != command or body.get("edit_command") != edit_command):
             return 409, {"error": "请先确认当前完整命令"}
         row = db.execute("SELECT tried_ok, tried_command FROM agent_state WHERE agent_id=?", (key,)).fetchone()
-        if active and key not in app.builtins and not (row and row["tried_ok"]
+        if active and (key not in app.builtins or key == SETTINGS_AGENT) and not (row and row["tried_ok"]
                 and row["tried_command"] == json.dumps(command)):
             return 409, {"error": "请先试问并确认答案"}
         with db:
@@ -574,6 +632,34 @@ def enable(app, match, body):
                    approved_command=excluded.approved_command""",
                 (key, active, command_approval(command, edit_command) if active else None),
             )
+        return 200, agent(app, key)
+
+
+def settings(app, match, body):
+    key = match[1]
+    requested = body.get("settings_mode")
+    if requested not in SETTINGS_MODES:
+        raise ValueError("Claude 配置来源只能是 isolated 或 user")
+    with app.connect_lock:
+        with closing(app.store.connect()) as db:
+            app.adapters[key]
+            if key != SETTINGS_AGENT:
+                raise ValueError("只有 Claude Code 可以选择配置来源")
+            current = settings_mode(app, key, db)
+            if requested != current:
+                with db:
+                    db.execute(
+                        """INSERT INTO agent_state
+                           (agent_id, settings_mode, enabled, approved_command, state, checked_at,
+                            tried_ok, tried_command, error_code, blocking_code)
+                           VALUES (?, ?, 0, NULL, 'unchecked', NULL, 0, NULL, NULL, NULL)
+                           ON CONFLICT(agent_id) DO UPDATE SET
+                           settings_mode=excluded.settings_mode, enabled=0, approved_command=NULL,
+                           state='unchecked', checked_at=NULL, tried_ok=0, tried_command=NULL,
+                           error_code=NULL, blocking_code=NULL""",
+                        (key, requested),
+                    )
+                _bump_generation(app, key)
         return 200, agent(app, key)
 
 
@@ -668,5 +754,6 @@ def delete(app, match, body):
 ROUTES = [
     ("GET", API, listing), ("GET", ITEM + "/status", status), ("POST", API + "/scan", scan),
     ("POST", ITEM + "/try", try_agent), ("POST", ITEM + "/enable", enable),
+    ("POST", ITEM + "/settings", settings),
     ("POST", API + "/try-draft", try_draft), ("POST", API, add), ("GET", ITEM + "/export", export), ("POST", ITEM + "/delete", delete),
 ]
