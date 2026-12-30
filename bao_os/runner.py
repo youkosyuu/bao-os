@@ -67,7 +67,7 @@ def run_agent(adapter, operation="run", *, prompt="", cwd=None, timeout=60, canc
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("timeout must be positive and finite")
     result = dict(status="unavailable", answer=None, stdout="", stderr="", returncode=None, error=None,
-                  launch_error=None)
+                  launch_error=None, error_code=None)
     if operation not in adapter:
         return result
     if cancel is not None and cancel.is_set():

@@ -200,6 +200,22 @@ def local_environment(app, key):
     return None
 
 
+def classify_result(result, operation="run"):
+    """Add an error_code to a run result without changing its status or raw fields."""
+    if result["status"] == "ok":
+        if operation in ("run", "run_edit") and not (result.get("answer") or "").strip():
+            result.update(status="error", answer=None, error="没有收到有效答复", error_code="EMPTY_RESPONSE")
+        else:
+            result.setdefault("error_code", None)
+    elif result["status"] == "timeout":
+        result["error_code"] = "REQUEST_TIMEOUT" if operation in ("run", "run_edit") else "DETECT_TIMEOUT"
+    elif result["status"] == "cancelled":
+        result["error_code"] = "CANCELLED"
+    else:
+        result.setdefault("error_code", None)
+    return result
+
+
 def probe(app, agent_id, adapter, timeout):
     login = usage = None
     login_auth_failed = False
@@ -328,6 +344,7 @@ def run_connection(app, key, adapter, *, prompt, cwd, timeout, cancel, edit=Fals
     operation = "run_edit" if edit else "run"
     result = run_agent(adapter, operation, prompt=prompt, cwd=cwd, timeout=timeout, cancel=cancel,
                        env=env, command=command)
+    result = classify_result(result, operation)
     record_auth_failure(app, key, adapter, result)
     return result
 
@@ -356,7 +373,7 @@ def try_agent(app, match, body):
                    ON CONFLICT(agent_id) DO UPDATE SET tried_ok=1, state='ready',
                    tried_command=excluded.tried_command, error_code=NULL, blocking_code=NULL""",
                 (key, json.dumps(command)))
-    return 200, {field: result[field] for field in ("status", "answer", "stdout", "stderr", "error")} | {
+    return 200, {field: result.get(field) for field in ("status", "answer", "stdout", "stderr", "error", "error_code")} | {
         "seconds": time.monotonic() - start}
 
 
@@ -411,7 +428,7 @@ def try_draft(app, match, body):
     ok = result["status"] == "ok" and isinstance(result.get("answer"), str) and bool(result["answer"].strip())
     if result["status"] == "ok" and not ok:
         result = {**result, "status": "error", "answer": None, "error": "没有收到有效答复"}
-    payload = {field: result[field] for field in ("status", "answer", "stdout", "stderr", "error")}
+    payload = {field: result.get(field) for field in ("status", "answer", "stdout", "stderr", "error", "error_code")}
     payload["seconds"] = time.monotonic() - start
     if ok:
         payload["trial"] = trial_ticket(app, key, adapter, command)

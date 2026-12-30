@@ -85,7 +85,7 @@ Host、Origin 或写令牌校验失败为 403。取消与自然结束可能同�
 
 ## 接入 AI
 
-表 `agent_state`：agent_id TEXT 主键，enabled INTEGER，approved_command TEXT（用户确认过的 run 命令，JSON），state TEXT，checked_at TEXT，tried_ok INTEGER，error_code TEXT 可空（最近一次探测的错误码，成功验证后清空），blocking_code TEXT 可空（已确认的持续阻塞原因，目前为运行期明确认证失败 AUTH_REQUIRED）。旧库缺少 error_code 或 blocking_code 时在接入模块启动时用 `ALTER TABLE ... ADD COLUMN` 幂等补齐，保留原字段与历史记录；补 blocking_code 时把已有 `state='login'` 且 `error_code='AUTH_REQUIRED'` 的行视为已知认证失败，写入 blocking_code=AUTH_REQUIRED。用户自己加的接入文件放 `<数据目录>/agents/<id>.json`，格式与自带的相同，ID 不得与自带的重复。
+表 `agent_state`：agent_id TEXT 主键，enabled INTEGER，approved_command TEXT（用户确认过的 run 命令，JSON），state TEXT，checked_at TEXT，tried_ok INTEGER，error_code TEXT 可空（最近一次探测的错误码，成功验证后清空），blocking_code TEXT 可空（已确认的持续阻塞原因，取值 AUTH_REQUIRED 或 QUOTA_EXHAUSTED）。旧库缺少 error_code 或 blocking_code 时在接入模块启动时用 `ALTER TABLE ... ADD COLUMN` 幂等补齐，保留原字段与历史记录；补 blocking_code 时把已有 `state='login'` 且 `error_code='AUTH_REQUIRED'` 的行视为已知认证失败，写入 blocking_code=AUTH_REQUIRED。用户自己加的接入文件放 `<数据目录>/agents/<id>.json`，格式与自带的相同，ID 不得与自带的重复。
 
 接入文件另加三个可选字段：`locations`（可执行文件的常见绝对路径，`~` 可用；先找 PATH，再找 `~/.local/bin`、`/opt/homebrew/bin`、`/usr/local/bin`，最后找这里；Windows 上中间两处换成 `~/AppData/Roaming/npm`，差异都在 `bao_os/system.py`。有的工具装在桌面软件的包里，PATH 里没有，也必须找得到）；`quota_output`（对象，remaining 和 resets_at 是额度命令 JSON 输出里的字段路径，remaining 为剩余百分比）；`tested`（对象，date 和 note，没实测就不写）。
 
@@ -113,6 +113,12 @@ Host、Origin 或写令牌校验失败为 403。取消与自然结束可能同�
 函数：`connect.enabled(app, capability="chat")` 返回能用且启用的 ID 列表；`connect.quota(app, agent_id)` 返回 quota 对象，结果缓存 5 分钟，查不到两项都是 None；`connect.exhausted(result)` 看一次运行结果是不是额度用完。
 
 明确认证失败（AUTH_REQUIRED）的证据仅限：结构化结果明确给出 `loggedIn: false` / `authenticated: false` 或明确的认证错误类型，或失败命令的脱敏输出包含已核实的诊断（Claude Code 2.1.323 隔离配置实测：`auth status --json` 返回 `loggedIn=false, authMethod=none` 且退出 1；`auth status --text` 与 `-p` 失败输出 "Not logged in..."，查阅日期 2026-12-30）。普通非零退出码、单独 429、状态成功但回答正文里出现“未登录”等文字都不算证据。运行或试问出现 AUTH_REQUIRED 时写入 blocking_code=AUTH_REQUIRED、state=login、error_code=AUTH_REQUIRED，保留行里的 enabled/approved 选择；`connect.enabled` 及凡依赖它的圆桌、分工、审核候选都不再包含它，页面 `inUse` 同样要求 state=ready。后续版本/登录探测成功不覆盖 blocking_code；只有当前命令匹配的成功试问（或命令变化导致旧试问/授权失效时）清空 blocking_code，成功后 state=ready、error_code 为空，原 enabled 选择仍在则恢复资格，若用户期间主动停用则保持停用。探测阶段 login_check 自身出现明确认证证据时归 state=login、error_code=AUTH_REQUIRED（无 blocking_code，后续探测成功可更新）。
+
+运行结果（`run_agent` / `connect.run_connection` / `GET /api/runs/{id}::result` / try 响应）增加可空 `error_code`，保留原 status、answer、stdout、stderr、returncode、error 语义。分类只针对失败或空白结果，不把成功回答正文里的字样当证据：主动取消为 CANCELLED；超时为 REQUEST_TIMEOUT；启动失败沿用 CLI_NOT_FOUND / CLI_PERMISSION_DENIED / CLI_LAUNCH_FAILED；解析失败或输出格式不符为 INVALID_OUTPUT；成功状态但回答去空白为空为 EMPTY_RESPONSE（按本次失败处理，不写成功记录）；失败输出含已核实的网络异常诊断（如 ECONNRESET/ECONNREFUSED/fetch failed）为 NETWORK_ERROR；明确额度耗尽证据（quota exceeded / usage limit / resource_exhausted / insufficient quota，或结构化额度错误码）为 QUOTA_EXHAUSTED；单独 429、rate limit/too many requests 等限流证据为 RATE_LIMITED（可有整数 retry_after）；其余非零退出或未分类异常为 UNKNOWN_ERROR。普通退出码 1 不猜认证或额度。`GET /api/agents/{id}/try` 响应带 error_code（以及可选的 retry_after）。
+
+运行失败对连接状态的影响：AUTH_REQUIRED 写入 blocking_code=AUTH_REQUIRED、state=login、error_code=AUTH_REQUIRED，是更强阻塞；QUOTA_EXHAUSTED 写入 blocking_code=QUOTA_EXHAUSTED、state=error、error_code=QUOTA_EXHAUSTED，保留 enabled/approved 选择，但不得覆盖已有的 AUTH_REQUIRED 阻塞。二者都由当前命令匹配的成功试问清除（成功后 state=ready、error_code 与 blocking_code 为空，启用选择保留/停用保持停用）；QUOTA_EXHAUSTED 还可在扫描时由可靠的额度探测恢复（额度命令成功且剩余百分比大于 0）解除后按本次探测重新归类；否则扫描不得用版本/登录探测成功清除该阻塞。其余失败（REQUEST_TIMEOUT、NETWORK_ERROR、CANCELLED、RATE_LIMITED、EMPTY_RESPONSE、INVALID_OUTPUT、UNKNOWN_ERROR）只体现在本次运行/试问结果中，不创建成功试问记录、不清除已有凭据、不改变 Agent 的健康结论与启用选择，也不覆盖更强的阻塞。失败不会自动改派、重试或重复执行；界面只按错误码显示双语脱敏提示，不拼接原始 stdout/stderr/诊断或令牌。
+
+并发与时效：接入模块为每个工具维护内存代次，并在变更状态（扫描写入、成功试问、阻塞记录、增删接入、配置失效清理）时递增；扫描与试问在开始时同时捕获代次和适配器配置指纹。写回前若适配器已删除/替换、代次变化或配置指纹变化，则丢弃该旧结果；旧结果不得覆盖新成功或新失败，也不得为删除重加的同名工具或改变命令后的新配置写入试问/授权/状态记录。扫描开始时捕获的代次与指纹用于判定；失效的旧结果不更新状态与额度缓存。
 
 `connect.get_status(app, agent_id, *, timeout=5)` 返回状态接口的快照。用 runner.run_agent 依次调用 detect、login_check、quota，每项单独计时。检测失败时跳过登录，登录失败时跳过额度。detect 为标准运行结果，跳过的 login_check、未配置或跳过的 quota 为 null，其余为标准运行结果。checked_at 为此次探测结束时间。GET 不保存状态，POST scan 负责更新 agent_state；Agent 的 error_code 带出 scan 保存的最近错误码。
 

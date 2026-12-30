@@ -108,7 +108,7 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual(self.call("POST", item + "/enable", body)[0], 409)
         body["edit_command"] = agents["codex"]["edit_command"]
         self.assertTrue(self.call("POST", item + "/enable", body)[1]["enabled"])
-        with patch.object(connect, "run_agent", return_value={"status": "ok"}) as run:
+        with patch.object(connect, "run_agent", return_value={"status": "ok", "answer": "ok"}) as run:
             self.assertEqual(self.app.ask("codex", "test", cwd=ROOT, edit=True)["status"], "ok")
             self.assertEqual(run.call_args.args[1], "run_edit")
             self.assertEqual(run.call_args.kwargs["cwd"], ROOT)
@@ -601,6 +601,30 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual((item["state"], item["error_code"], item["enabled"]),
                          ("login", "AUTH_REQUIRED", True))
         self.assertNotIn("codex", connect.enabled(upgraded))
+
+    def test_request_timeout_keeps_health_and_allows_manual_retry(self):
+        base = "/api/agents"
+        item = base + "/timeout_tool"
+        script = self.db.parent / "timeout_tool.py"
+        script.write_text("print('hello again')\n", encoding="utf-8")
+        config = dict(self.adapter, name="Timeout Tool", run=["@python", str(script)])
+        status, imported = self.call("POST", base, dict(id="timeout_tool", adapter=config))
+        self.assertEqual(status, 201)
+        command = imported["command"]
+        self.call("POST", base + "/scan", {})
+        self.assertEqual(self.call("POST", item + "/try", dict(command=command))[0], 200)
+        self.assertTrue(self.call("POST", item + "/enable", dict(enabled=True, command=command))[1]["enabled"])
+        with patch.object(connect, "run_agent", return_value=dict(
+                status="timeout", answer=None, stdout="", stderr="", returncode=None, error=None, launch_error=None)):
+            status, result = self.call("POST", item + "/try", dict(command=command))
+        self.assertEqual(status, 200)
+        self.assertEqual((result["status"], result["error_code"]), ("timeout", "REQUEST_TIMEOUT"))
+        item_state = {i["id"]: i for i in self.call("GET", base)[1]["agents"]}["timeout_tool"]
+        self.assertEqual((item_state["state"], item_state["error_code"], item_state["enabled"],
+                          item_state["approved"]), ("ready", None, True, True))
+        status, result = self.call("POST", item + "/try", dict(command=command))
+        self.assertEqual((status, result["status"], result["answer"].strip(), result["error_code"]),
+                         (200, "ok", "hello again", None))
 
     def test_scan_keeps_commands_from_imports_inert(self):
         base = "/api/agents"
