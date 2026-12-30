@@ -396,6 +396,8 @@ def scan(app, match, body):
             for (key, adapter, snapshot), result in zip(entries, results):
                 if app.adapters.get(key) is not adapter:
                     continue
+                if snapshot[0] != _generation(app, key):
+                    continue
                 if snapshot[1] != _fingerprint(adapter):
                     previous = db.execute(
                         "SELECT approved_command, tried_command FROM agent_state WHERE agent_id=?", (key,)
@@ -413,8 +415,6 @@ def scan(app, match, body):
                                error_code=NULL WHERE agent_id=?""", (key,),
                         )
                         _bump_generation(app, key)
-                    continue
-                if snapshot[0] != _generation(app, key):
                     continue
                 if result["quota"] is not None:
                     app.quota_cache[key] = time.monotonic(), result["quota"]

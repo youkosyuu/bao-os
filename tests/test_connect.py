@@ -1042,6 +1042,45 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual(self.call("POST", base + "/reborn_try/enable",
                                    dict(enabled=True, command=new_trial_command))[0], 409)
 
+    def test_old_scan_after_config_change_cannot_clear_newer_trial(self):
+        base = "/api/agents"
+        old_script = self.db.parent / "reconfig_old.py"
+        new_script = self.db.parent / "reconfig_new.py"
+        old_script.write_text("print('old reply')\n", encoding="utf-8")
+        new_script.write_text("print('new reply')\n", encoding="utf-8")
+        config = dict(self.adapter, name="Old Config", run=["@python", str(old_script)])
+        status, imported = self.call("POST", base, dict(id="reconfig", adapter=config))
+        self.assertEqual(status, 201)
+        adapter = self.app.adapters["reconfig"]
+        started, release = threading.Event(), threading.Event()
+        real_resolve = connect.resolve_executable
+
+        def blocking_resolve(target, operation):
+            if target.get("name") == "Old Config":
+                started.set()
+                self.assertTrue(release.wait(5))
+            return real_resolve(target, operation)
+
+        errors = []
+        with patch.object(connect, "resolve_executable", side_effect=blocking_resolve):
+            thread = threading.Thread(target=lambda: self._scan_catching(errors))
+            thread.start()
+            try:
+                self.assertTrue(started.wait(5), "old scan did not start")
+                adapter["name"] = "New Config"
+                adapter["run"] = ["@python", str(new_script)]
+                new_command = connect.connection_commands(self.app, "reconfig", adapter)[0]
+                status, result = self.call("POST", base + "/reconfig/try", dict(command=new_command))
+                self.assertEqual((status, result["status"], result["answer"].strip()),
+                                 (200, "ok", "new reply"))
+            finally:
+                release.set()
+                thread.join(5)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+        item = {i["id"]: i for i in self.call("GET", base)[1]["agents"]}["reconfig"]
+        self.assertEqual((item["state"], item["error_code"], item["enabled"]), ("ready", None, False))
+
     def _scan_catching(self, errors):
         try:
             self.call("POST", "/api/agents/scan", {})

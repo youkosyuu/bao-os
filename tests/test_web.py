@@ -145,6 +145,7 @@ class WebTests(unittest.TestCase):
         text = (WEB / "connect.js").read_text("utf-8")
         self.assertIn('unverified: [tr("待验证", "Verify first")', text)
         self.assertRegex(text, r"usable\s*=\s*[^;]*unverified")
+        self.assertRegex(text, r"usable\s*=\s*[^;]*error")
         self.assertEqual(len(re.findall(r'agent\.state === "login" \? official\(', text)), 1)
 
     def test_every_call_of_the_page_has_a_route(self):

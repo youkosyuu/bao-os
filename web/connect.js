@@ -42,7 +42,8 @@ function agentRow(agent) {
   const note = [Object.entries(agent.capabilities).filter(([, on]) => on).map(([key]) => abilities[key]).join("、"),
     metric.value === null ? "" : `${tr("剩", "left")} ${metric.text}`,
     agent.tested ? tr("在 macOS 上实测过", "Tested on macOS") + " " + (agent.tested.date || "") : isDemo(agent.id) ? tr("演示用，不联网", "Demo, stays offline") : tr("还没实测", "Not tested yet")].filter(Boolean).join(" · ");
-  const usable = agent.state === "ready" || agent.state === "login" || agent.state === "unverified";
+  const usable = agent.state === "ready" || agent.state === "login" || agent.state === "unverified"
+    || agent.state === "error";
   return `<div class="record-row rt-topic-row agent-row" data-agent="${esc(agent.id)}">${avatar(agent.id)}<div class="rt-topic-main">
     <span class="rt-topic-line"><strong>${esc(demoNames[agent.id] || agent.name)}</strong><span class="rt-topic-status" data-tone="${tone}">${label}</span></span>
     <span class="rt-topic-note">${esc(note)}</span>
