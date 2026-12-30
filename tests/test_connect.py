@@ -6,6 +6,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -921,6 +922,31 @@ class ConnectTests(unittest.TestCase):
         item = {i["id"]: i for i in self.call("GET", base)[1]["agents"]}[key]
         self.assertEqual((item["state"], item["error_code"], item["enabled"], item["approved"]),
                          ("login", "AUTH_REQUIRED", True, True))
+
+    def test_routine_scan_does_not_discard_an_inflight_trial(self):
+        base = "/api/agents"
+        status, imported = self.call("POST", base, dict(id="custom", adapter=self.adapter))
+        self.assertEqual(status, 201)
+        command = imported["command"]
+        started, release = threading.Event(), threading.Event()
+
+        def run(adapter, operation, **options):
+            if operation == "run":
+                started.set()
+                self.assertTrue(release.wait(5))
+            return dict(status="ok", answer="hello", stdout="hello", stderr="", error=None)
+
+        with patch.object(connect, "run_agent", side_effect=run), ThreadPoolExecutor(1) as pool:
+            trial = pool.submit(self.call, "POST", base + "/custom/try", dict(command=command))
+            try:
+                self.assertTrue(started.wait(5))
+                self.assertEqual(self.call("POST", base + "/scan", {})[0], 200)
+            finally:
+                release.set()
+            self.assertEqual(trial.result(timeout=5)[1]["status"], "ok")
+        item = next(a for a in self.call("GET", base)[1]["agents"] if a["id"] == "custom")
+        self.assertEqual(item["state"], "ready")
+        self.assertEqual(self.call("POST", base + "/custom/enable", dict(enabled=True, command=command))[0], 200)
 
     def test_stale_trial_result_cannot_verify_a_changed_command(self):
         base = "/api/agents"

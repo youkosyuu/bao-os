@@ -483,7 +483,9 @@ def scan(app, match, body):
                        checked_at=excluded.checked_at, error_code=excluded.error_code""",
                     (key, state, result["checked_at"], error_code),
                 )
-                _bump_generation(app, key)
+                # Scans are serialized. A routine probe must not invalidate a live trial.
+                if invalidated:
+                    _bump_generation(app, key)
     return listing(app, match, body)
 
 

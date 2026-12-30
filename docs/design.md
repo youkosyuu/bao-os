@@ -118,7 +118,7 @@ Host、Origin 或写令牌校验失败为 403。取消与自然结束可能同�
 
 运行失败对连接状态的影响：AUTH_REQUIRED 写入 blocking_code=AUTH_REQUIRED、state=login、error_code=AUTH_REQUIRED，是更强阻塞；QUOTA_EXHAUSTED 写入 blocking_code=QUOTA_EXHAUSTED、state=error、error_code=QUOTA_EXHAUSTED，保留 enabled/approved 选择，但不得覆盖已有的 AUTH_REQUIRED 阻塞。二者都由当前命令匹配的成功试问清除（成功后 state=ready、error_code 与 blocking_code 为空，启用选择保留/停用保持停用）；QUOTA_EXHAUSTED 还可在扫描时由可靠的额度探测恢复（额度命令成功且剩余百分比大于 0）解除后按本次探测重新归类；否则扫描不得用版本/登录探测成功清除该阻塞。其余失败（REQUEST_TIMEOUT、NETWORK_ERROR、CANCELLED、RATE_LIMITED、EMPTY_RESPONSE、INVALID_OUTPUT、UNKNOWN_ERROR）只体现在本次运行/试问结果中，不创建成功试问记录、不清除已有凭据、不改变 Agent 的健康结论与启用选择，也不覆盖更强的阻塞。失败不会自动改派、重试或重复执行；界面只按错误码显示双语脱敏提示，不拼接原始 stdout/stderr/诊断或令牌。
 
-并发与时效：接入模块为每个工具维护内存代次，并在变更状态（扫描写入、成功试问、阻塞记录、增删接入、配置失效清理）时递增；扫描与试问在开始时同时捕获代次和适配器配置指纹。写回前若适配器已删除/替换、代次变化或配置指纹变化，则丢弃该旧结果；旧结果不得覆盖新成功或新失败，也不得为删除重加的同名工具或改变命令后的新配置写入试问/授权/状态记录。扫描开始时捕获的代次与指纹用于判定；失效的旧结果不更新状态与额度缓存。
+并发与时效：接入模块为每个工具维护内存代次，并在变更状态（成功试问、阻塞记录、增删接入、配置失效清理）时递增；普通扫描串行执行，不递增代次，不使进行中的试问失效。扫描与试问在开始时同时捕获代次和适配器配置指纹。写回前若适配器已删除/替换、代次变化或配置指纹变化，则丢弃该旧结果；旧结果不得覆盖新成功或新失败，也不得为删除重加的同名工具或改变命令后的新配置写入试问/授权/状态记录。扫描开始时捕获的代次与指纹用于判定；失效的旧结果不更新状态与额度缓存。
 
 `connect.get_status(app, agent_id, *, timeout=5)` 返回状态接口的快照。用 runner.run_agent 依次调用 detect、login_check、quota，每项单独计时。检测失败时跳过登录，登录失败时跳过额度。detect 为标准运行结果，跳过的 login_check、未配置或跳过的 quota 为 null，其余为标准运行结果。checked_at 为此次探测结束时间。GET 不保存状态，POST scan 负责更新 agent_state；Agent 的 error_code 带出 scan 保存的最近错误码。
 
