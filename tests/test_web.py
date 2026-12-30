@@ -118,8 +118,14 @@ class WebTests(unittest.TestCase):
         self.assertEqual(len(install), 1, text)
         self.assertEqual(len(sign_in), 1, text)
         self.assertNotIn('agent.state === "error" ? official', text)
-        self.assertRegex(text, r"stateOrder\s*=\s*\{[^}]*error:\s*4[^}]*\}")
-        self.assertRegex(text, r"stateOrder\[agent\.state\]\s*\?\?\s*6")
+        self.assertRegex(text, r"stateOrder\s*=\s*\{[^}]*unverified:\s*3[^}]*error:\s*5[^}]*\}")
+        self.assertRegex(text, r"stateOrder\[agent\.state\]\s*\?\?\s*7")
+
+    def test_connect_page_offers_try_for_unverified_without_showing_login(self):
+        text = (WEB / "connect.js").read_text("utf-8")
+        self.assertIn('unverified: [tr("待验证", "Verify first")', text)
+        self.assertRegex(text, r"usable\s*=\s*[^;]*unverified")
+        self.assertEqual(len(re.findall(r'agent\.state === "login" \? official\(', text)), 1)
 
     def test_every_call_of_the_page_has_a_route(self):
         routes = [(verb, re.compile(pattern)) for module in server.MODULES for verb, pattern, _ in module.ROUTES]

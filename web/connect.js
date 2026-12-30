@@ -3,6 +3,7 @@
 const agentStates = {
   unchecked: [tr("还没检查", "Not checked"), ""], missing: [tr("没装", "Not installed"), ""],
   login: [tr("要登录", "Sign in first"), "owner"], ready: [tr("可以用", "Ready"), "done"],
+  unverified: [tr("待验证", "Verify first"), "owner"],
   error: [tr("检测失败", "Check failed"), "danger"],
 };
 const unknownState = () => [tr("状态未知", "Unknown state"), ""];
@@ -16,7 +17,7 @@ const errorHints = {
   AUTH_CHECK_FAILED: tr("登录状态检查失败，可以重试；这不代表需要重新登录。", "Could not check whether you are signed in. Retry; this does not mean you need to sign in again."),
 };
 const errorHint = code => errorHints[code] || (code ? tr("检测遇到未知问题，可以再扫描一次。", "The check hit an unknown problem. Scan again.") : "");
-const stateOrder = { ready: 1, login: 2, unchecked: 3, error: 4, missing: 5 };
+const stateOrder = { ready: 1, login: 2, unverified: 3, unchecked: 4, error: 5, missing: 6 };
 const abilities = { chat: tr("聊天", "Chat"), edit_files: tr("改文件", "Files"), web: tr("上网", "Web"), draw: tr("画图", "Pictures") };
 const commandLine = argv => !argv ? tr("没找到这个程序", "Program not found") : argv.map(part => /^[\w@%+=:,./-]+$/.test(part) ? part : `'${part.replaceAll("'", `'\\''`)}'`).join(" ");
 const official = (label, url) => url ? `<a class="btn sm" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${label}</a>` : "";
@@ -30,7 +31,7 @@ function agentRow(agent) {
   const note = [Object.entries(agent.capabilities).filter(([, on]) => on).map(([key]) => abilities[key]).join("、"),
     metric.value === null ? "" : `${tr("剩", "left")} ${metric.text}`,
     agent.tested ? tr("在 macOS 上实测过", "Tested on macOS") + " " + (agent.tested.date || "") : isDemo(agent.id) ? tr("演示用，不联网", "Demo, stays offline") : tr("还没实测", "Not tested yet")].filter(Boolean).join(" · ");
-  const usable = agent.state === "ready" || agent.state === "login";
+  const usable = agent.state === "ready" || agent.state === "login" || agent.state === "unverified";
   return `<div class="record-row rt-topic-row agent-row" data-agent="${esc(agent.id)}">${avatar(agent.id)}<div class="rt-topic-main">
     <span class="rt-topic-line"><strong>${esc(demoNames[agent.id] || agent.name)}</strong><span class="rt-topic-status" data-tone="${tone}">${label}</span></span>
     <span class="rt-topic-note">${esc(note)}</span>
@@ -75,7 +76,7 @@ function confirmCommands(title, agent, ok) {
 async function askGreeting(agent) {
   showToast(tr("正在等它回答…", "Waiting for its answer…"), 60000);
   const result = await api(`agents/${agent.id}/try`, { command: agent.command });
-  const ok = result.status === "ok" && Boolean(result.answer);
+  const ok = result.status === "ok" && Boolean(result.answer && result.answer.trim());
   tried[agent.id] = ok ? `${tr("它回答了：", "It said: ")}${said(result.answer)}`
     : `${tr("没答上来：", "No answer: ")}${(said(result.error) || result.stderr || result.stdout || "").trim().slice(0, 300)}`;
   showToast(ok ? tr("试成功了", "It works") : tr("没答上来", "No answer"));
@@ -132,7 +133,7 @@ async function scan() {
 }
 
 async function agentsPage() {
-  const order = agent => inUse(agent) ? 0 : (stateOrder[agent.state] ?? 6);
+  const order = agent => inUse(agent) ? 0 : (stateOrder[agent.state] ?? 7);
   const rows = [...state.agents].sort((a, b) => isDemo(a.id) - isDemo(b.id) || order(a) - order(b));
   const top = root.querySelector(".scroll-view")?.scrollTop || 0;
   root.innerHTML = `<div class="scroll-view"><div class="container-narrow rt-page">
