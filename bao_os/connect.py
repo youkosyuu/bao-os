@@ -177,8 +177,12 @@ def scan(app, match, body):
                     tried = (result["login_check"] is None and previous
                              and previous["tried_command"] == json.dumps(connection_commands(app, key, adapter)[0]))
                     state = "ready" if logged_in or tried else "login"
+                elif result["detect"].get("launch_error") == "not_found":
+                    state, error_code = "missing", "CLI_NOT_FOUND"
                 elif result["detect"]["status"] == "timeout":
                     state, error_code = "error", "DETECT_TIMEOUT"
+                else:
+                    state, error_code = "error", "DETECT_FAILED"
                 db.execute(
                     """INSERT INTO agent_state (agent_id, state, checked_at, error_code) VALUES (?, ?, ?, ?)
                        ON CONFLICT(agent_id) DO UPDATE SET state=excluded.state,

@@ -134,6 +134,22 @@ class ConnectTests(unittest.TestCase):
                          ("error", "DETECT_TIMEOUT"))
         self.assertEqual((agents["echo"]["state"], agents["echo"]["error_code"]), ("ready", None))
 
+    def test_scan_separates_missing_program_from_failed_detection(self):
+        missing = dict(self.app.adapters["echo"], name="Missing probe",
+                       detect=["bao-missing-command-for-test", "--version"])
+        failing = dict(self.app.adapters["echo"], name="Failing probe",
+                       detect=["@python", "-c", "import sys; sys.exit(3)"])
+        self.app.adapters.update(missing_probe=missing, failing_probe=failing)
+        self.app.builtins = self.app.builtins | {"missing_probe", "failing_probe"}
+        code, listing = self.call("POST", "/api/agents/scan", {})
+        self.assertEqual(code, 200)
+        agents = {item["id"]: item for item in listing["agents"]}
+        self.assertEqual((agents["missing_probe"]["state"], agents["missing_probe"]["error_code"]),
+                         ("missing", "CLI_NOT_FOUND"))
+        self.assertEqual((agents["failing_probe"]["state"], agents["failing_probe"]["error_code"]),
+                         ("error", "DETECT_FAILED"))
+        self.assertEqual((agents["echo"]["state"], agents["echo"]["error_code"]), ("ready", None))
+
     def test_scan_keeps_commands_from_imports_inert(self):
         base = "/api/agents"
         self.call("POST", base, dict(id="custom", adapter=self.adapter))
@@ -151,4 +167,6 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual(statuses["custom"], "login")
         self.assertEqual(statuses["echo"], "ready")
         self.assertEqual(statuses["codex"], "ready")
-        self.assertEqual(statuses["ollama"], "missing")
+        self.assertEqual(statuses["ollama"], "error")
+        self.assertEqual({item["id"]: item["error_code"] for item in listing["agents"]}["ollama"],
+                         "DETECT_FAILED")

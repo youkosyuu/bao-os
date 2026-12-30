@@ -66,7 +66,8 @@ def run_agent(adapter, operation="run", *, prompt="", cwd=None, timeout=60, canc
         raise ValueError("invalid operation")
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("timeout must be positive and finite")
-    result = dict(status="unavailable", answer=None, stdout="", stderr="", returncode=None, error=None)
+    result = dict(status="unavailable", answer=None, stdout="", stderr="", returncode=None, error=None,
+                  launch_error=None)
     if operation not in adapter:
         return result
     if cancel is not None and cancel.is_set():
@@ -83,7 +84,7 @@ def run_agent(adapter, operation="run", *, prompt="", cwd=None, timeout=60, canc
             argv[argv.index("{prompt}")] = prompt
     refused = system.refusal(argv) if system.WINDOWS else None
     if refused:
-        result.update(status="error", error=refused)
+        result.update(status="error", error=refused, launch_error="failed")
         return result
     deadline = time.monotonic() + timeout
     stdin = subprocess.PIPE if input_data is not None else subprocess.DEVNULL
@@ -100,8 +101,11 @@ def run_agent(adapter, operation="run", *, prompt="", cwd=None, timeout=60, canc
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, **system.own_group(),
         )
         system.adopt(process)
+    except FileNotFoundError as exc:
+        result.update(status="error", error=str(exc), launch_error="not_found")
+        return result
     except (OSError, ValueError) as exc:
-        result.update(status="error", error=str(exc))
+        result.update(status="error", error=str(exc), launch_error="failed")
         return result
     finally:
         if held is not None:
