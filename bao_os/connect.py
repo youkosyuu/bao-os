@@ -22,7 +22,8 @@ CREATE TABLE IF NOT EXISTS agent_state (
     state TEXT NOT NULL DEFAULT 'unchecked',
     checked_at TEXT,
     tried_ok INTEGER NOT NULL DEFAULT 0,
-    tried_command TEXT
+    tried_command TEXT,
+    error_code TEXT
 );
 """
 API = "/api/agents"
@@ -43,6 +44,9 @@ def resume(app):
         raise ValueError("duplicate built-in adapter ID")
     app.adapters.update(custom)
     with closing(app.store.connect()) as db, db:
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(agent_state)")}
+        if "error_code" not in columns:
+            db.execute("ALTER TABLE agent_state ADD COLUMN error_code TEXT")
         for key in {"echo", "organize"} & app.builtins:
             db.execute(
                 """INSERT INTO agent_state
@@ -95,6 +99,7 @@ def agent(app, key):
     return dict(id=key, builtin=key in app.builtins, command=command,
                 edit_command=edit_command,
                 state=row["state"] if row else "unchecked", approved=approved,
+                error_code=row["error_code"] if row else None,
                 enabled=bool(approved and row["enabled"]),
                 quota=quota(app, key), **{field: adapter.get(field) for field in (
                     "name", "capabilities", "install_url", "login_url", "tested",
@@ -163,7 +168,7 @@ def scan(app, match, body):
                     continue
                 if result["quota"] is not None:
                     app.quota_cache[key] = time.monotonic(), result["quota"]
-                state = "missing"
+                state, error_code = "missing", None
                 if result["detect"]["status"] == "ok":
                     logged_in = (result["login_check"] or {}).get("status") == "ok"
                     previous = db.execute(
@@ -172,11 +177,13 @@ def scan(app, match, body):
                     tried = (result["login_check"] is None and previous
                              and previous["tried_command"] == json.dumps(connection_commands(app, key, adapter)[0]))
                     state = "ready" if logged_in or tried else "login"
+                elif result["detect"]["status"] == "timeout":
+                    state, error_code = "error", "DETECT_TIMEOUT"
                 db.execute(
-                    """INSERT INTO agent_state (agent_id, state, checked_at) VALUES (?, ?, ?)
+                    """INSERT INTO agent_state (agent_id, state, checked_at, error_code) VALUES (?, ?, ?, ?)
                        ON CONFLICT(agent_id) DO UPDATE SET state=excluded.state,
-                       checked_at=excluded.checked_at""",
-                    (key, state, result["checked_at"]),
+                       checked_at=excluded.checked_at, error_code=excluded.error_code""",
+                    (key, state, result["checked_at"], error_code),
                 )
     return listing(app, match, body)
 

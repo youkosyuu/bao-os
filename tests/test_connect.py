@@ -118,6 +118,22 @@ class ConnectTests(unittest.TestCase):
         updated = {item["id"]: item for item in self.call("GET", base)[1]["agents"]}
         self.assertFalse(updated["codex"]["enabled"])
 
+    def test_scan_timeout_is_not_missing_and_other_tools_still_scan(self):
+        base = "/api/agents"
+
+        def fake_run(adapter, operation, **options):
+            if adapter["name"] == "Claude Code":
+                return dict(status="timeout", stdout="", stderr="")
+            return dict(status="ok", stdout="", stderr="")
+
+        with patch.object(connect, "run_agent", side_effect=fake_run):
+            code, listing = self.call("POST", base + "/scan", {})
+        self.assertEqual(code, 200)
+        agents = {item["id"]: item for item in listing["agents"]}
+        self.assertEqual((agents["claude-code"]["state"], agents["claude-code"]["error_code"]),
+                         ("error", "DETECT_TIMEOUT"))
+        self.assertEqual((agents["echo"]["state"], agents["echo"]["error_code"]), ("ready", None))
+
     def test_scan_keeps_commands_from_imports_inert(self):
         base = "/api/agents"
         self.call("POST", base, dict(id="custom", adapter=self.adapter))
