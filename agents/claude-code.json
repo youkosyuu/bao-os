@@ -6,6 +6,8 @@
   ],
   "login_check": [
     "claude",
+    "--setting-sources",
+    "",
     "auth",
     "status",
     "--text"
@@ -40,7 +42,7 @@
   "install_url": "https://code.claude.com/docs/en/setup",
   "login_url": "https://code.claude.com/docs/en/authentication",
   "documentation": {
-    "date": "2026-12-29",
+    "date": "2026-12-30",
     "command_url": "https://code.claude.com/docs/en/cli-reference"
   },
   "cost_note": "API 或订阅额外用量可能收费，请用订阅登录并在 Claude 用量设置关闭额外用量。",

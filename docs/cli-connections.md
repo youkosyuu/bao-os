@@ -1,10 +1,10 @@
 # 内置 CLI 接入核对
 
-查阅日期为 2026-12-29。各接入文件记录了命令参考、安装和登录说明的网址。2026-12-29 已用真实工具试问 Claude Code、Codex CLI 和 Antigravity，记录见 [本机试问记录](local-cli-smoke.md)；其余五款未实测。自动测试使用本地演示程序。
+查阅日期为 2026-12-29；Claude Code 配置来源于 2026-12-30 复核。各接入文件记录了命令参考、安装和登录说明的网址。2026-12-29 已用真实工具试问 Claude Code、Codex CLI 和 Antigravity，记录见 [本机试问记录](local-cli-smoke.md)；其余五款未实测。自动测试使用本地演示程序。
 
 | 接入 | 命令核对 | 当前执行条件 |
 | --- | --- | --- |
-| Claude Code | `-p`、`--output-format`、`auth status` | 用 `auth status` 探测登录。提问只开放读文件和上网查资料的工具，不带用户自己的设置和 MCP。编辑使用 `acceptEdits` 和限定的文件工具。[命令参考](https://code.claude.com/docs/en/cli-reference) |
+| Claude Code | `-p`、`--output-format`、`--setting-sources`、`auth status` | 用 `--setting-sources ""` 放在 `auth status` 前探测隔离登录。提问只开放读文件和上网查资料的工具，不带用户自己的设置和 MCP；编辑使用 `acceptEdits` 和限定的文件工具。用户可在接入页明确选择只加载用户级配置（`--setting-sources user`），不自动加入项目或本地配置；切换后旧授权和试问失效，需重新确认并验证。官方文档说明 `--setting-sources` 接受 `user`、`project`、`local` 的逗号列表；本机 Claude Code 2.1.323 实测该全局参数放在 `auth` 子命令之后会被拒绝，隔离时传一个独立空参数。`--settings` 不能替代来源选择：它只在其他设置之上叠加。 [命令参考](https://code.claude.com/docs/en/cli-reference) [配置来源](https://code.claude.com/docs/en/settings) |
 | Codex CLI | `exec --sandbox read-only --skip-git-repo-check -`、`login status` | 用 `login status` 探测登录，无法据此确认 `hasCredits == false`。编辑使用 `workspace-write`。[执行命令](https://learn.chatgpt.com/docs/developer-commands) [登录状态](https://learn.chatgpt.com/docs/cli/reference) |
 | Antigravity | `--print`、`--sandbox`、`login --status` | 用 `login --status` 探测登录。根据官方命令参考，命令使用会话设置 `--settings` 关闭额外积分（`useG1Credits:false`）。提问时用 `permissions.deny` 禁止 `write_file(*)` 和 `command(*)`：非交互运行默认可能是自动模式，不写明就会直接改当前文件夹里的文件（2026-12-29 实测，加上后两种写法都被拒绝）。编辑使用 `--sandbox --mode accept-edits`，同样禁止 `command(*)`：不写明的话，它想跑终端命令时整次运行会中断，什么都不交（2026-12-29 实测）。[命令参考](https://antigravity.google/docs/cli/reference/) [额度设置](https://antigravity.google/docs/plans/) |
 | Gemini CLI | `--admin-policy`、`--approval-mode default --prompt` 与 `--output-format json` | 可扫描安装。个人免费版及 Google AI Pro、Ultra 自 2026-06-18 起停止服务，请改用 Antigravity。随附策略禁用工具调用，系统级策略优先。[策略引擎](https://geminicli.com/docs/reference/policy-engine/) [Google 公告](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/)[自动化](https://geminicli.com/docs/cli/tutorials/automation/) [认证](https://geminicli.com/docs/get-started/authentication/) |

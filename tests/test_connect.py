@@ -15,6 +15,71 @@ from bao_os.server import Application
 
 ROOT = Path(__file__).resolve().parents[1]
 
+CLAUDE_STUB = """\
+import pathlib
+import sys
+
+argv = sys.argv[1:]
+mode_file = pathlib.Path(__file__).with_name("claude_stub_mode.txt")
+mode = mode_file.read_text(encoding="utf-8").strip() if mode_file.exists() else "user-only"
+
+
+def fail(code, message):
+    sys.stderr.write(message + "\\n")
+    raise SystemExit(code)
+
+
+def source():
+    if "--setting-sources" not in argv:
+        return None, None
+    index = argv.index("--setting-sources")
+    if index + 1 >= len(argv):
+        fail(2, "missing setting source")
+    return argv[index + 1], index
+
+
+if "--version" in argv:
+    print("stub-claude 1.0")
+    raise SystemExit(0)
+
+if "auth" in argv and "status" in argv:
+    src, index = source()
+    if src is None:
+        fail(2, "missing --setting-sources")
+    if index > argv.index("auth"):
+        fail(2, "error: unknown option '--setting-sources'")
+    if src in ("project", "local") or (src and "," in src):
+        fail(2, "unsupported setting sources")
+    allowed = {None, "user"} | ({""} if mode == "isolated-ok" else set())
+    if src not in allowed:
+        fail(1, "Not logged in. Run claude auth login to authenticate.")
+    print("Logged in. fake-auth-marker-7c2e")
+    raise SystemExit(0)
+
+src, index = source()
+if src is None:
+    fail(3, "missing --setting-sources")
+if src in ("project", "local") or (src and "," in src) or src not in ("", "user"):
+    fail(2, "unsupported setting sources")
+if mode != "isolated-ok" and src == "":
+    fail(1, "Not logged in · Please run /login")
+for flag in ("--tools", "--allowedTools", "--strict-mcp-config", "--disallowedTools"):
+    if flag not in argv:
+        fail(3, "tool limits missing")
+if argv[argv.index("--disallowedTools") + 1] != "mcp__*":
+    fail(3, "mcp limits missing")
+tools = argv[argv.index("--tools") + 1]
+is_edit = "--permission-mode" in argv
+if is_edit:
+    if argv[argv.index("--permission-mode") + 1] != "acceptEdits":
+        fail(3, "edit mode missing")
+    if "Edit" not in tools or "Write" not in tools:
+        fail(3, "edit tools missing")
+elif "Edit" in tools or "Write" in tools:
+    fail(3, "write tools leaked")
+print("Stub Claude reply")
+"""
+
 
 class ConnectTests(unittest.TestCase):
     def setUp(self):
@@ -33,6 +98,18 @@ class ConnectTests(unittest.TestCase):
             if method == verb and match:
                 return handler(self.app, match, body)
         self.fail(path)
+
+    def claude_stub(self, mode="user-only"):
+        stub = self.db.parent / "claude_stub.py"
+        stub.write_text(CLAUDE_STUB, encoding="utf-8")
+        (self.db.parent / "claude_stub_mode.txt").write_text(mode, encoding="utf-8")
+        base = self.app.adapters["claude-code"]
+        adapter = dict(base)
+        for field in ("detect", "login_check", "run", "run_edit"):
+            if field in base:
+                adapter[field] = ["@python", str(stub), *base[field][1:]]
+        self.app.adapters["claude-code"] = adapter
+        return adapter
 
     def test_import_requires_confirmation_and_try(self):
         base = "/api/agents"
@@ -136,6 +213,47 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual((agents["claude-code"]["state"], agents["claude-code"]["error_code"]),
                          ("error", "DETECT_TIMEOUT"))
         self.assertEqual((agents["echo"]["state"], agents["echo"]["error_code"]), ("ready", None))
+
+    def test_default_claude_scan_checks_isolated_auth_and_reports_login(self):
+        base = "/api/agents"
+        self.claude_stub("user-only")
+        status, snapshot = self.call("GET", base + "/claude-code/status")
+        self.assertEqual(status, 200)
+        self.assertEqual(snapshot["login_check"]["status"], "error")
+        code, listing = self.call("POST", base + "/scan", {})
+        self.assertEqual(code, 200)
+        claude = {item["id"]: item for item in listing["agents"]}["claude-code"]
+        self.assertEqual((claude["state"], claude["error_code"]), ("login", "AUTH_REQUIRED"))
+        for command in (claude["command"], claude["edit_command"]):
+            index = command.index("--setting-sources")
+            self.assertEqual(command[index + 1], "")
+            self.assertNotIn("project", command)
+            self.assertNotIn("local", command)
+
+    def test_isolated_authenticated_claude_can_try_chat_and_edit_with_tool_limits(self):
+        base = "/api/agents"
+        self.claude_stub("isolated-ok")
+        status, snapshot = self.call("GET", base + "/claude-code/status")
+        self.assertEqual((status, snapshot["login_check"]["status"]), (200, "ok"))
+        code, listing = self.call("POST", base + "/scan", {})
+        self.assertEqual(code, 200)
+        claude = {item["id"]: item for item in listing["agents"]}["claude-code"]
+        self.assertEqual(claude["error_code"], None)
+        for command in (claude["command"], claude["edit_command"]):
+            index = command.index("--setting-sources")
+            self.assertEqual(command[index + 1], "")
+        status, result = self.call("POST", base + "/claude-code/try", dict(command=claude["command"]))
+        self.assertEqual((status, result["status"], result["answer"].strip()),
+                         (200, "ok", "Stub Claude reply"))
+        enabled = self.call("POST", base + "/claude-code/enable",
+                            dict(enabled=True, command=claude["command"],
+                                 edit_command=claude["edit_command"]))
+        self.assertEqual(enabled[0], 200)
+        self.assertEqual(self.app.ask("claude-code", "hello")["answer"].strip(), "Stub Claude reply")
+        edit_dir = self.db.parent / "edit"
+        edit_dir.mkdir()
+        self.assertEqual(self.app.ask("claude-code", "change a file", cwd=edit_dir, edit=True)["answer"].strip(),
+                         "Stub Claude reply")
 
     def test_scan_separates_missing_program_from_failed_detection(self):
         missing = dict(self.app.adapters["echo"], name="Missing probe",
