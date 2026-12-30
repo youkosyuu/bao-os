@@ -302,6 +302,41 @@ class ConnectTests(unittest.TestCase):
         self.assertFalse(marker.exists())
         self.assertEqual((agents["echo"]["state"], agents["echo"]["error_code"]), ("ready", None))
 
+    def test_blank_or_failed_trial_cannot_enable_a_custom_tool(self):
+        base = "/api/agents"
+        for key, run in (("blank", ["@python", "-c", "print('   ')"]),
+                         ("failing", ["@python", "-c", "import sys; sys.exit(2)"])):
+            with self.subTest(key):
+                config = dict(self.adapter, name=f"Custom {key}", run=run)
+                status, imported = self.call("POST", base, dict(id=key, adapter=config))
+                self.assertEqual(status, 201)
+                command = imported["command"]
+                status, result = self.call("POST", f"{base}/{key}/try", dict(command=command))
+                self.assertEqual(status, 200)
+                self.assertNotEqual(result["status"], "ok")
+                self.assertEqual(self.call("POST", f"{base}/{key}/enable",
+                                           dict(enabled=True, command=command))[0], 409)
+
+    def test_successful_trial_enables_custom_tool_and_survives_scan(self):
+        base = "/api/agents"
+        status, imported = self.call("POST", base, dict(id="custom", adapter=self.adapter))
+        self.assertEqual(status, 201)
+        command = imported["command"]
+        agents = {item["id"]: item for item in self.call("POST", base + "/scan", {})[1]["agents"]}
+        self.assertEqual(agents["custom"]["state"], "unverified")
+        status, result = self.call("POST", base + "/custom/try", dict(command=command))
+        self.assertEqual(status, 200)
+        self.assertEqual((result["status"], result["answer"]), ("ok", "你好，离线演示已就绪。"))
+        agents = {item["id"]: item for item in self.call("POST", base + "/scan", {})[1]["agents"]}
+        self.assertEqual((agents["custom"]["state"], agents["custom"]["error_code"]), ("ready", None))
+        self.assertFalse(agents["custom"]["enabled"])
+        status, enabled = self.call("POST", base + "/custom/enable", dict(enabled=True, command=command))
+        self.assertEqual(status, 200)
+        self.assertTrue(enabled["enabled"])
+        agents = {item["id"]: item for item in self.call("POST", base + "/scan", {})[1]["agents"]}
+        self.assertEqual((agents["custom"]["state"], agents["custom"]["error_code"],
+                          agents["custom"]["enabled"]), ("ready", None, True))
+
     def test_scan_keeps_commands_from_imports_inert(self):
         base = "/api/agents"
         self.call("POST", base, dict(id="custom", adapter=self.adapter))

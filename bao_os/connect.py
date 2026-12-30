@@ -245,8 +245,11 @@ def try_agent(app, match, body):
     result = run_connection(app, key, adapter, prompt=PROMPT, cwd=cwd,
                             timeout=60, cancel=app.stopping,
                             command=command if key not in app.builtins else None)
+    ok = result["status"] == "ok" and isinstance(result.get("answer"), str) and bool(result["answer"].strip())
+    if result["status"] == "ok" and not ok:
+        result = {**result, "status": "error", "answer": None, "error": "没有收到有效答复"}
     with app.connect_lock, closing(app.store.connect()) as db, db:
-        if app.adapters.get(key) is adapter and result["status"] == "ok" and result["answer"]:
+        if app.adapters.get(key) is adapter and ok:
             db.execute(
                 """INSERT INTO agent_state (agent_id, tried_ok, state, tried_command)
                    VALUES (?, 1, 'ready', ?)
@@ -304,9 +307,12 @@ def try_draft(app, match, body):
     cwd.mkdir(exist_ok=True)
     result = run_connection(app, key, adapter, prompt=PROMPT, cwd=cwd, timeout=60,
                             cancel=app.stopping, command=command)
+    ok = result["status"] == "ok" and isinstance(result.get("answer"), str) and bool(result["answer"].strip())
+    if result["status"] == "ok" and not ok:
+        result = {**result, "status": "error", "answer": None, "error": "没有收到有效答复"}
     payload = {field: result[field] for field in ("status", "answer", "stdout", "stderr", "error")}
     payload["seconds"] = time.monotonic() - start
-    if result["status"] == "ok" and result["answer"]:
+    if ok:
         payload["trial"] = trial_ticket(app, key, adapter, command)
     return 200, payload
 
