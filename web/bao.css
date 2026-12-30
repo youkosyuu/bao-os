@@ -7,6 +7,8 @@
 .agent-row > .msg-avatar { margin-top: 6px; }
 .agent-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; padding-top: 8px; }
 .agent-tried { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.agent-settings-note { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; white-space: normal; }
+.agent-setting-choices label > span:first-child { display: flex; align-items: center; gap: 6px; }
 .agent-command { margin: 4px 0 8px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--bg-subtle); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .settings-fields label { display: grid; gap: 4px; }
 .topbar-right { flex: none; }
