@@ -176,6 +176,19 @@ class ConnectTests(unittest.TestCase):
                          ("error", "CLI_LAUNCH_FAILED"))
         self.assertEqual((agents["echo"]["state"], agents["echo"]["error_code"]), ("ready", None))
 
+    def test_scan_does_not_treat_a_failed_login_check_as_needing_login(self):
+        auth = dict(self.app.adapters["echo"], name="Auth check probe",
+                    detect=["@python", "-c", "pass"],
+                    login_check=["@python", "-c", "import sys; sys.exit(1)"])
+        self.app.adapters["auth_probe"] = auth
+        self.app.builtins = self.app.builtins | {"auth_probe"}
+        code, listing = self.call("POST", "/api/agents/scan", {})
+        self.assertEqual(code, 200)
+        agents = {item["id"]: item for item in listing["agents"]}
+        self.assertEqual((agents["auth_probe"]["state"], agents["auth_probe"]["error_code"]),
+                         ("error", "AUTH_CHECK_FAILED"))
+        self.assertEqual((agents["echo"]["state"], agents["echo"]["error_code"]), ("ready", None))
+
     def test_scan_keeps_commands_from_imports_inert(self):
         base = "/api/agents"
         self.call("POST", base, dict(id="custom", adapter=self.adapter))

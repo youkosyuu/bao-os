@@ -170,13 +170,16 @@ def scan(app, match, body):
                     app.quota_cache[key] = time.monotonic(), result["quota"]
                 state, error_code = "missing", None
                 if result["detect"]["status"] == "ok":
-                    logged_in = (result["login_check"] or {}).get("status") == "ok"
-                    previous = db.execute(
-                        "SELECT tried_command FROM agent_state WHERE agent_id=?", (key,)
-                    ).fetchone()
-                    tried = (result["login_check"] is None and previous
-                             and previous["tried_command"] == json.dumps(connection_commands(app, key, adapter)[0]))
-                    state = "ready" if logged_in or tried else "login"
+                    login = result["login_check"]
+                    if login is not None and login["status"] != "ok":
+                        state, error_code = "error", "AUTH_CHECK_FAILED"
+                    else:
+                        previous = db.execute(
+                            "SELECT tried_command FROM agent_state WHERE agent_id=?", (key,)
+                        ).fetchone()
+                        tried = (login is None and previous
+                                 and previous["tried_command"] == json.dumps(connection_commands(app, key, adapter)[0]))
+                        state = "ready" if (login or {}).get("status") == "ok" or tried else "login"
                 elif result["detect"].get("launch_error") == "not_found":
                     state, error_code = "missing", "CLI_NOT_FOUND"
                 elif result["detect"].get("launch_error") == "permission":
