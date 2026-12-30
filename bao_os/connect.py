@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS agent_state (
     checked_at TEXT,
     tried_ok INTEGER NOT NULL DEFAULT 0,
     tried_command TEXT,
-    error_code TEXT
+    error_code TEXT,
+    blocking_code TEXT
 );
 """
 API = "/api/agents"
@@ -49,6 +50,11 @@ def resume(app):
         columns = {row["name"] for row in db.execute("PRAGMA table_info(agent_state)")}
         if "error_code" not in columns:
             db.execute("ALTER TABLE agent_state ADD COLUMN error_code TEXT")
+            columns.add("error_code")
+        if "blocking_code" not in columns:
+            db.execute("ALTER TABLE agent_state ADD COLUMN blocking_code TEXT")
+            db.execute("""UPDATE agent_state SET blocking_code='AUTH_REQUIRED'
+                          WHERE state='login' AND error_code='AUTH_REQUIRED'""")
         for key in {"echo", "organize"} & app.builtins:
             db.execute(
                 """INSERT INTO agent_state
@@ -119,6 +125,73 @@ def exhausted(result):
     message = " ".join(str(result.get(key) or "") for key in ("error", "stderr", "stdout"))
     return result.get("status") != "ok" and bool(re.search(
         r"\b(quota exceeded|usage limit|resource_exhausted|rate limit exceeded|429)\b", message, re.I))
+
+
+AUTH_ERROR_CODES = frozenset({
+    "authentication_error", "authentication_required", "auth_required", "not_logged_in",
+    "unauthenticated", "unauthorized", "invalid_api_key",
+})
+AUTH_DIAGNOSTIC = re.compile(
+    r"\bnot logged in\b|\bauthentication required\b|\bauthentication failed\b"
+    r"|\bplease run /login\b|\bplease log in\b",
+    re.I,
+)
+
+
+def _json_objects(text):
+    text = (text or "").strip()
+    if not text:
+        return
+    for candidate in [text] + text.splitlines():
+        try:
+            value = json.loads(candidate)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(value, dict):
+            yield value
+
+
+def _structured_auth_failure(value):
+    if isinstance(value, dict):
+        if value.get("loggedIn") is False or value.get("authenticated") is False:
+            return True
+        for key in ("type", "code"):
+            if isinstance(value.get(key), str) and value[key].lower() in AUTH_ERROR_CODES:
+                return True
+        error = value.get("error")
+        if isinstance(error, str) and error.lower() in AUTH_ERROR_CODES:
+            return True
+        return any(_structured_auth_failure(item) for item in value.values() if isinstance(item, (dict, list)))
+    if isinstance(value, list):
+        return any(_structured_auth_failure(item) for item in value)
+    return False
+
+
+def explicit_auth_failure(result):
+    """Only a failed command with structured or verified diagnostic evidence counts."""
+    if not result or result.get("status") != "error":
+        return False
+    fields = [str(result.get(field) or "") for field in ("stdout", "stderr", "error")]
+    for text in fields:
+        if any(_structured_auth_failure(obj) for obj in _json_objects(text)):
+            return True
+    return bool(AUTH_DIAGNOSTIC.search("\n".join(fields)))
+
+
+def record_auth_failure(app, key, adapter, result):
+    if not explicit_auth_failure(result) or app.adapters.get(key) is not adapter:
+        return False
+    with app.connect_lock, closing(app.store.connect()) as db, db:
+        if app.adapters.get(key) is not adapter:
+            return False
+        db.execute(
+            """INSERT INTO agent_state (agent_id, state, error_code, blocking_code)
+               VALUES (?, 'login', 'AUTH_REQUIRED', 'AUTH_REQUIRED')
+               ON CONFLICT(agent_id) DO UPDATE SET state='login', error_code='AUTH_REQUIRED',
+               blocking_code='AUTH_REQUIRED'""",
+            (key,),
+        )
+    return True
 
 
 def local_environment(app, key):
@@ -241,7 +314,10 @@ def run_connection(app, key, adapter, *, prompt, cwd, timeout, cancel, edit=Fals
         if check["status"] != "ok":
             return check
     operation = "run_edit" if edit else "run"
-    return run_agent(adapter, operation, prompt=prompt, cwd=cwd, timeout=timeout, cancel=cancel, env=env, command=command)
+    result = run_agent(adapter, operation, prompt=prompt, cwd=cwd, timeout=timeout, cancel=cancel,
+                       env=env, command=command)
+    record_auth_failure(app, key, adapter, result)
+    return result
 
 
 def try_agent(app, match, body):

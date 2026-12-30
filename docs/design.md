@@ -85,7 +85,7 @@ Host、Origin 或写令牌校验失败为 403。取消与自然结束可能同�
 
 ## 接入 AI
 
-表 `agent_state`：agent_id TEXT 主键，enabled INTEGER，approved_command TEXT（用户确认过的 run 命令，JSON），state TEXT，checked_at TEXT，tried_ok INTEGER，error_code TEXT 可空（最近一次探测的错误码，成功验证后清空）。旧库缺少 error_code 时在接入模块启动时用 `ALTER TABLE ... ADD COLUMN` 幂等补齐，保留原字段与历史记录。用户自己加的接入文件放 `<数据目录>/agents/<id>.json`，格式与自带的相同，ID 不得与自带的重复。
+表 `agent_state`：agent_id TEXT 主键，enabled INTEGER，approved_command TEXT（用户确认过的 run 命令，JSON），state TEXT，checked_at TEXT，tried_ok INTEGER，error_code TEXT 可空（最近一次探测的错误码，成功验证后清空），blocking_code TEXT 可空（已确认的持续阻塞原因，目前为运行期明确认证失败 AUTH_REQUIRED）。旧库缺少 error_code 或 blocking_code 时在接入模块启动时用 `ALTER TABLE ... ADD COLUMN` 幂等补齐，保留原字段与历史记录；补 blocking_code 时把已有 `state='login'` 且 `error_code='AUTH_REQUIRED'` 的行视为已知认证失败，写入 blocking_code=AUTH_REQUIRED。用户自己加的接入文件放 `<数据目录>/agents/<id>.json`，格式与自带的相同，ID 不得与自带的重复。
 
 接入文件另加三个可选字段：`locations`（可执行文件的常见绝对路径，`~` 可用；先找 PATH，再找 `~/.local/bin`、`/opt/homebrew/bin`、`/usr/local/bin`，最后找这里；Windows 上中间两处换成 `~/AppData/Roaming/npm`，差异都在 `bao_os/system.py`。有的工具装在桌面软件的包里，PATH 里没有，也必须找得到）；`quota_output`（对象，remaining 和 resets_at 是额度命令 JSON 输出里的字段路径，remaining 为剩余百分比）；`tested`（对象，date 和 note，没实测就不写）。
 
@@ -111,6 +111,8 @@ Host、Origin 或写令牌校验失败为 403。取消与自然结束可能同�
 改文件：`run` 用于回答问题，只读。能改文件的接入另写可选字段 `run_edit`，格式同 `run`，只允许在当前文件夹里写，例如 codex 的 `exec --sandbox workspace-write`。没有 `run_edit` 时 `capabilities.edit_files` 必须为 false。Agent 对象另带 `edit_command`（没有则为 null），启用时请求体也要带 `edit_command` 并与当前相同，两条命令一起确认、一起存进 approved_command。`app.ask(..., edit=True)` 用 `run_edit`，干活模块派需要 `edit_files` 的卡时用它，cwd 是该卡的文件夹；其他提问一律不传。
 
 函数：`connect.enabled(app, capability="chat")` 返回能用且启用的 ID 列表；`connect.quota(app, agent_id)` 返回 quota 对象，结果缓存 5 分钟，查不到两项都是 None；`connect.exhausted(result)` 看一次运行结果是不是额度用完。
+
+明确认证失败（AUTH_REQUIRED）的证据仅限：结构化结果明确给出 `loggedIn: false` / `authenticated: false` 或明确的认证错误类型，或失败命令的脱敏输出包含已核实的诊断（Claude Code 2.1.323 隔离配置实测：`auth status --json` 返回 `loggedIn=false, authMethod=none` 且退出 1；`auth status --text` 与 `-p` 失败输出 "Not logged in..."，查阅日期 2026-12-30）。普通非零退出码、单独 429、状态成功但回答正文里出现“未登录”等文字都不算证据。运行或试问出现 AUTH_REQUIRED 时写入 blocking_code=AUTH_REQUIRED、state=login、error_code=AUTH_REQUIRED，保留行里的 enabled/approved 选择；`connect.enabled` 及凡依赖它的圆桌、分工、审核候选都不再包含它，页面 `inUse` 同样要求 state=ready。后续版本/登录探测成功不覆盖 blocking_code；只有当前命令匹配的成功试问（或命令变化导致旧试问/授权失效时）清空 blocking_code，成功后 state=ready、error_code 为空，原 enabled 选择仍在则恢复资格，若用户期间主动停用则保持停用。探测阶段 login_check 自身出现明确认证证据时归 state=login、error_code=AUTH_REQUIRED（无 blocking_code，后续探测成功可更新）。
 
 `connect.get_status(app, agent_id, *, timeout=5)` 返回状态接口的快照。用 runner.run_agent 依次调用 detect、login_check、quota，每项单独计时。检测失败时跳过登录，登录失败时跳过额度。detect 为标准运行结果，跳过的 login_check、未配置或跳过的 quota 为 null，其余为标准运行结果。checked_at 为此次探测结束时间。GET 不保存状态，POST scan 负责更新 agent_state；Agent 的 error_code 带出 scan 保存的最近错误码。
 

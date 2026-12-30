@@ -379,6 +379,29 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual((custom["state"], custom["error_code"], custom["approved"], custom["enabled"]),
                          ("ready", None, True, True))
 
+    def test_trial_auth_failure_pauses_dispatch_and_keeps_enabled_choice(self):
+        base = "/api/agents"
+        adapter = dict(self.adapter, name="Auth Tool",
+                       detect=["@python", "-c", "pass"], login_check=["@python", "-c", "pass"],
+                       run=["@python", "-c",
+                            "import sys; sys.stderr.write('Not logged in · Please run /login\\n'); sys.exit(1)"])
+        self.app.adapters["auth_tool"] = adapter
+        self.app.builtins = self.app.builtins | {"auth_tool"}
+        self.assertEqual(self.call("POST", base + "/scan", {})[0], 200)
+        command = adapter["run"]
+        status, enabled = self.call("POST", base + "/auth_tool/enable", dict(enabled=True, command=command))
+        self.assertEqual((status, enabled["enabled"]), (200, True))
+        self.assertIn("auth_tool", connect.enabled(self.app))
+
+        status, result = self.call("POST", base + "/auth_tool/try", dict(command=command))
+        self.assertEqual(status, 200)
+        self.assertNotEqual(result["status"], "ok")
+        agents = {item["id"]: item for item in self.call("GET", base)[1]["agents"]}
+        item = agents["auth_tool"]
+        self.assertEqual((item["state"], item["error_code"], item["enabled"], item["approved"]),
+                         ("login", "AUTH_REQUIRED", True, True))
+        self.assertNotIn("auth_tool", connect.enabled(self.app))
+
     def test_scan_keeps_commands_from_imports_inert(self):
         base = "/api/agents"
         self.call("POST", base, dict(id="custom", adapter=self.adapter))
