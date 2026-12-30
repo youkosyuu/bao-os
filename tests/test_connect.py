@@ -679,6 +679,136 @@ class ConnectTests(unittest.TestCase):
         item = {i["id"]: i for i in self.call("GET", base)[1]["agents"]}["format_tool"]
         self.assertEqual((item["state"], item["error_code"], item["enabled"]), ("unverified", None, False))
 
+    def test_rate_limit_is_not_quota_and_keeps_healthy_tool_available(self):
+        base = "/api/agents"
+        mode = self.db.parent / "rate_mode.txt"
+        script = self.db.parent / "rate_tool.py"
+        script.write_text(
+            "import pathlib, sys\n"
+            f"mode = pathlib.Path({str(mode)!r}).read_text().strip()\n"
+            "if mode == 'only429':\n"
+            "    sys.stderr.write('429'); sys.exit(1)\n"
+            "if mode == 'rate':\n"
+            "    sys.stderr.write('rate limit exceeded; retry after 30'); sys.exit(1)\n"
+            "print('hello')\n",
+            encoding="utf-8",
+        )
+        mode.write_text("ok", encoding="utf-8")
+        config = dict(self.adapter, name="Rate Tool", run=["@python", str(script)])
+        status, imported = self.call("POST", base, dict(id="rate_tool", adapter=config))
+        self.assertEqual(status, 201)
+        command = imported["command"]
+        self.call("POST", base + "/scan", {})
+        self.assertEqual(self.call("POST", base + "/rate_tool/try", dict(command=command))[1]["status"], "ok")
+        self.assertTrue(self.call("POST", base + "/rate_tool/enable",
+                                  dict(enabled=True, command=command))[1]["enabled"])
+        for name, retry_after in (("only429", None), ("rate", 30)):
+            with self.subTest(name):
+                mode.write_text(name, encoding="utf-8")
+                status, result = self.call("POST", base + "/rate_tool/try", dict(command=command))
+                self.assertEqual(status, 200)
+                self.assertEqual((result["status"], result["error_code"]), ("error", "RATE_LIMITED"))
+                self.assertEqual(result.get("retry_after"), retry_after)
+                self.assertFalse(connect.exhausted(result))
+                item = {i["id"]: i for i in self.call("GET", base)[1]["agents"]}["rate_tool"]
+                self.assertEqual((item["state"], item["error_code"], item["enabled"]),
+                                 ("ready", None, True))
+
+    def test_quota_exhaustion_blocks_pauses_and_recovers_on_success(self):
+        base = "/api/agents"
+        mode = self.db.parent / "quota_mode.txt"
+        script = self.db.parent / "quota_tool.py"
+        script.write_text(
+            "import pathlib, sys\n"
+            f"mode = pathlib.Path({str(mode)!r}).read_text().strip()\n"
+            "if mode == 'quota':\n"
+            "    sys.stderr.write('quota exceeded'); sys.exit(1)\n"
+            "if mode == 'auth':\n"
+            "    sys.stderr.write('Not logged in · Please run /login'); sys.exit(1)\n"
+            "print('hello')\n",
+            encoding="utf-8",
+        )
+        mode.write_text("ok", encoding="utf-8")
+        config = dict(self.adapter, name="Quota Run Tool", run=["@python", str(script)])
+        status, imported = self.call("POST", base, dict(id="quota_run", adapter=config))
+        self.assertEqual(status, 201)
+        command = imported["command"]
+        self.call("POST", base + "/scan", {})
+        self.call("POST", base + "/quota_run/try", dict(command=command))
+        self.assertTrue(self.call("POST", base + "/quota_run/enable",
+                                  dict(enabled=True, command=command))[1]["enabled"])
+        mode.write_text("quota", encoding="utf-8")
+        status, result = self.call("POST", base + "/quota_run/try", dict(command=command))
+        self.assertEqual((status, result["status"], result["error_code"]), (200, "error", "QUOTA_EXHAUSTED"))
+        self.assertTrue(connect.exhausted(result))
+        self.assertNotIn("quota_run", connect.enabled(self.app))
+        self.call("POST", base + "/scan", {})
+        item = {i["id"]: i for i in self.call("GET", base)[1]["agents"]}["quota_run"]
+        self.assertEqual((item["state"], item["error_code"], item["enabled"], item["approved"]),
+                         ("error", "QUOTA_EXHAUSTED", True, True))
+        self.assertNotIn("quota_run", connect.enabled(self.app))
+        mode.write_text("ok", encoding="utf-8")
+        status, result = self.call("POST", base + "/quota_run/try", dict(command=command))
+        self.assertEqual((status, result["status"], result["error_code"]), (200, "ok", None))
+        item = {i["id"]: i for i in self.call("GET", base)[1]["agents"]}["quota_run"]
+        self.assertEqual((item["state"], item["error_code"], item["enabled"], item["approved"]),
+                         ("ready", None, True, True))
+        self.assertIn("quota_run", connect.enabled(self.app))
+        mode.write_text("auth", encoding="utf-8")
+        self.call("POST", base + "/quota_run/try", dict(command=command))
+        item = {i["id"]: i for i in self.call("GET", base)[1]["agents"]}["quota_run"]
+        self.assertEqual((item["state"], item["error_code"]), ("login", "AUTH_REQUIRED"))
+        mode.write_text("quota", encoding="utf-8")
+        status, result = self.call("POST", base + "/quota_run/try", dict(command=command))
+        self.assertEqual((status, result["error_code"]), (200, "QUOTA_EXHAUSTED"))
+        item = {i["id"]: i for i in self.call("GET", base)[1]["agents"]}["quota_run"]
+        self.assertEqual((item["state"], item["error_code"], item["enabled"]), ("login", "AUTH_REQUIRED", True))
+
+    def test_quota_block_clears_only_after_a_reliable_quota_probe_recovery(self):
+        quota_mode = self.db.parent / "quota_probe_mode.txt"
+        quota_mode.write_text("zero", encoding="utf-8")
+        quota_script = self.db.parent / "quota_probe.py"
+        quota_script.write_text(
+            "import json, pathlib\n"
+            f"mode = pathlib.Path({str(quota_mode)!r}).read_text().strip()\n"
+            "print(json.dumps({'remaining': 0 if mode == 'zero' else 50, 'resets_at': None}))\n",
+            encoding="utf-8",
+        )
+        run_mode = self.db.parent / "quota_run_mode2.txt"
+        run_mode.write_text("quota", encoding="utf-8")
+        run_script = self.db.parent / "quota_run2.py"
+        run_script.write_text(
+            "import pathlib, sys\n"
+            f"mode = pathlib.Path({str(run_mode)!r}).read_text().strip()\n"
+            "if mode == 'quota':\n"
+            "    sys.stderr.write('quota exceeded'); sys.exit(1)\n"
+            "print('hello')\n",
+            encoding="utf-8",
+        )
+        adapter = dict(self.adapter, name="Quota Probe Tool",
+                       detect=["@python", "-c", "pass"], login_check=["@python", "-c", "pass"],
+                       run=["@python", str(run_script)], quota=["@python", str(quota_script)],
+                       quota_output={"remaining": "remaining", "resets_at": "resets_at"})
+        self.app.adapters["quota_probe"] = adapter
+        self.app.builtins = self.app.builtins | {"quota_probe"}
+        self.assertEqual(self.call("POST", "/api/agents/scan", {})[0], 200)
+        command = adapter["run"]
+        self.assertTrue(self.call("POST", "/api/agents/quota_probe/enable",
+                                  dict(enabled=True, command=command))[1]["enabled"])
+        status, result = self.call("POST", "/api/agents/quota_probe/try", dict(command=command))
+        self.assertEqual((status, result["error_code"]), (200, "QUOTA_EXHAUSTED"))
+        item = {i["id"]: i for i in self.call("GET", "/api/agents")[1]["agents"]}["quota_probe"]
+        self.assertEqual((item["state"], item["error_code"], item["enabled"]),
+                         ("error", "QUOTA_EXHAUSTED", True))
+        self.call("POST", "/api/agents/scan", {})
+        item = {i["id"]: i for i in self.call("GET", "/api/agents")[1]["agents"]}["quota_probe"]
+        self.assertEqual((item["state"], item["error_code"]), ("error", "QUOTA_EXHAUSTED"))
+        quota_mode.write_text("full", encoding="utf-8")
+        self.call("POST", "/api/agents/scan", {})
+        item = {i["id"]: i for i in self.call("GET", "/api/agents")[1]["agents"]}["quota_probe"]
+        self.assertEqual((item["state"], item["error_code"], item["enabled"]), ("ready", None, True))
+        self.assertIn("quota_probe", connect.enabled(self.app))
+
     def test_scan_keeps_commands_from_imports_inert(self):
         base = "/api/agents"
         self.call("POST", base, dict(id="custom", adapter=self.adapter))

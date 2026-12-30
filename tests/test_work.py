@@ -224,6 +224,23 @@ class WorkTests(unittest.TestCase):
         self.assertEqual([card["status"] for card in plan["cards"]], ["failed", "done"])
         self.assertEqual(self.app.store.get_run(run_id)["status"], "error")
 
+    def test_timeout_failure_is_not_retried_or_reassigned(self):
+        plan_id = self.draft()
+        calls = []
+
+        def failing(agent_id, prompt, *, cwd, edit=False):
+            calls.append(agent_id)
+            return {"status": "timeout", "answer": None, "stdout": "", "stderr": "",
+                    "returncode": None, "error": None, "error_code": "REQUEST_TIMEOUT"}
+
+        self.app.ask = failing
+        work.start_plan(self.app, plan_id)
+        self.app.drain()
+        plan = work.get_plan(self.app, plan_id)
+        self.assertEqual(plan["status"], "error")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(plan["cards"][0]["status"], "failed")
+
     def test_stop_prevents_dispatch_and_start_resumes(self):
         plan_id = self.draft()
         work.start_plan(self.app, plan_id)

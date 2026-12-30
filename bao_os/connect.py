@@ -67,21 +67,27 @@ def resume(app):
 
 
 def quota(app, agent_id):
-    adapter = app.adapters[agent_id]
     cached = app.quota_cache.get(agent_id)
-    values = {"remaining": None, "resets_at": None}
     if cached and time.monotonic() - cached[0] < 300 and cached[1]["status"] == "ok":
-        try:
-            data = json.loads(cached[1]["stdout"])
-            for key, path in adapter.get("quota_output", {}).items():
-                value = data
-                for part in path.split("."):
-                    value = value[part]
-                if (key == "remaining" and type(value) in (int, float) and 0 <= value <= 100
-                        or key == "resets_at" and isinstance(value, str)):
-                    values[key] = value
-        except (ValueError, TypeError, KeyError):
-            pass
+        return quota_values(app.adapters[agent_id], cached[1])
+    return {"remaining": None, "resets_at": None}
+
+
+def quota_values(adapter, result):
+    values = {"remaining": None, "resets_at": None}
+    if not result or result.get("status") != "ok":
+        return values
+    try:
+        data = json.loads(result["stdout"])
+        for key, path in adapter.get("quota_output", {}).items():
+            value = data
+            for part in path.split("."):
+                value = value[part]
+            if (key == "remaining" and type(value) in (int, float) and 0 <= value <= 100
+                    or key == "resets_at" and isinstance(value, str)):
+                values[key] = value
+    except (ValueError, TypeError, KeyError):
+        pass
     return values
 
 
@@ -122,9 +128,9 @@ def enabled(app, capability="chat"):
 
 
 def exhausted(result):
-    message = " ".join(str(result.get(key) or "") for key in ("error", "stderr", "stdout"))
-    return result.get("status") != "ok" and bool(re.search(
-        r"\b(quota exceeded|usage limit|resource_exhausted|rate limit exceeded|429)\b", message, re.I))
+    if result.get("error_code"):
+        return result["error_code"] == "QUOTA_EXHAUSTED"
+    return result.get("status") != "ok" and quota_exhausted_evidence(result)
 
 
 AUTH_ERROR_CODES = frozenset({
@@ -194,6 +200,28 @@ def record_auth_failure(app, key, adapter, result):
     return True
 
 
+def record_quota_failure(app, key, adapter, result):
+    if result.get("error_code") != "QUOTA_EXHAUSTED" or app.adapters.get(key) is not adapter:
+        return False
+    with app.connect_lock, closing(app.store.connect()) as db, db:
+        if app.adapters.get(key) is not adapter:
+            return False
+        row = db.execute(
+            "SELECT state, error_code, blocking_code FROM agent_state WHERE agent_id=?", (key,)
+        ).fetchone()
+        if row and (row["blocking_code"] == "AUTH_REQUIRED"
+                    or row["state"] == "login" and row["error_code"] == "AUTH_REQUIRED"):
+            return False
+        db.execute(
+            """INSERT INTO agent_state (agent_id, state, error_code, blocking_code)
+               VALUES (?, 'error', 'QUOTA_EXHAUSTED', 'QUOTA_EXHAUSTED')
+               ON CONFLICT(agent_id) DO UPDATE SET state='error', error_code='QUOTA_EXHAUSTED',
+               blocking_code='QUOTA_EXHAUSTED'""",
+            (key,),
+        )
+    return True
+
+
 def local_environment(app, key):
     if key == "ollama" and key in app.builtins:
         return {**os.environ, "OLLAMA_HOST": "http://127.0.0.1:11434", "OLLAMA_NO_CLOUD": "1"}
@@ -205,6 +233,54 @@ NETWORK_DIAGNOSTIC = re.compile(
     r"|\bnetwork error\b|\bfetch failed\b|\bconnection (?:reset|refused|closed|timed out)\b",
     re.I,
 )
+QUOTA_DIAGNOSTIC = re.compile(
+    r"\b(?:quota exceeded|usage limit|resource_exhausted|insufficient quota|out of quota"
+    r"|quota exhausted)\b",
+    re.I,
+)
+QUOTA_TYPES = frozenset({"insufficient_quota", "quota_exhausted", "quota_exceeded", "resource_exhausted"})
+RATE_DIAGNOSTIC = re.compile(r"\b(?:rate limit(?:ed)?|rate_limit|too many requests)\b|(?:^|\D)429(?:\D|$)", re.I)
+RATE_TYPES = frozenset({"rate_limit_error", "rate_limited", "rate_limit_exceeded", "too_many_requests"})
+RETRY_AFTER = re.compile(r"\bretry[- ]after[:= ]+(\d+)\b|\bretry in (\d+)\s*(?:seconds?|s)\b", re.I)
+
+
+def _collect_codes(value, codes):
+    if isinstance(value, dict):
+        for key in ("type", "code"):
+            if isinstance(value.get(key), str):
+                codes.add(value[key].lower())
+        for item in value.values():
+            if isinstance(item, (dict, list)):
+                _collect_codes(item, codes)
+    elif isinstance(value, list):
+        for item in value:
+            if isinstance(item, (dict, list)):
+                _collect_codes(item, codes)
+
+
+def _result_evidence(result):
+    fields = [str(result.get(field) or "") for field in ("stdout", "stderr", "error")]
+    codes = set()
+    for text in fields:
+        for obj in _json_objects(text):
+            _collect_codes(obj, codes)
+    return "\n".join(fields), codes
+
+
+def quota_exhausted_evidence(result):
+    message, codes = _result_evidence(result)
+    return bool(codes & QUOTA_TYPES) or bool(QUOTA_DIAGNOSTIC.search(message))
+
+
+def rate_limited_evidence(result):
+    message, codes = _result_evidence(result)
+    return bool(codes & RATE_TYPES) or bool(RATE_DIAGNOSTIC.search(message))
+
+
+def retry_after_seconds(result):
+    match = RETRY_AFTER.search("\n".join(str(result.get(field) or "")
+                                         for field in ("stdout", "stderr", "error")))
+    return int(match.group(1) or match.group(2)) if match else None
 
 
 def classify_result(result, operation="run"):
@@ -231,7 +307,17 @@ def classify_result(result, operation="run"):
             result["error_code"] = "CLI_LAUNCH_FAILED"
         else:
             message = "\n".join(str(result.get(field) or "") for field in ("stderr", "stdout", "error"))
-            result["error_code"] = "NETWORK_ERROR" if NETWORK_DIAGNOSTIC.search(message) else "UNKNOWN_ERROR"
+            if quota_exhausted_evidence(result):
+                result["error_code"] = "QUOTA_EXHAUSTED"
+            elif rate_limited_evidence(result):
+                result["error_code"] = "RATE_LIMITED"
+                seconds = retry_after_seconds(result)
+                if seconds is not None:
+                    result["retry_after"] = seconds
+            elif NETWORK_DIAGNOSTIC.search(message):
+                result["error_code"] = "NETWORK_ERROR"
+            else:
+                result["error_code"] = "UNKNOWN_ERROR"
     else:
         result.setdefault("error_code", None)
     return result
@@ -305,6 +391,13 @@ def scan(app, match, body):
                     db.execute("UPDATE agent_state SET blocking_code=NULL WHERE agent_id=?", (key,))
                 previous_state = previous["state"] if previous and not invalidated else "unchecked"
                 previous_blocking = previous["blocking_code"] if previous and not invalidated else None
+                if previous_blocking == "QUOTA_EXHAUSTED":
+                    usage = result.get("quota")
+                    if usage is not None and usage.get("status") == "ok":
+                        remaining = quota_values(adapter, usage)["remaining"]
+                        if remaining is not None and remaining > 0:
+                            db.execute("UPDATE agent_state SET blocking_code=NULL WHERE agent_id=?", (key,))
+                            previous_blocking = None
                 state, error_code = "missing", None
                 if result["detect"]["status"] == "ok":
                     login = result["login_check"]
@@ -335,6 +428,8 @@ def scan(app, match, body):
                     state = previous_state
                 if previous_blocking == "AUTH_REQUIRED":
                     state, error_code = "login", "AUTH_REQUIRED"
+                elif previous_blocking == "QUOTA_EXHAUSTED":
+                    state, error_code = "error", "QUOTA_EXHAUSTED"
                 db.execute(
                     """INSERT INTO agent_state (agent_id, state, checked_at, error_code) VALUES (?, ?, ?, ?)
                        ON CONFLICT(agent_id) DO UPDATE SET state=excluded.state,
@@ -366,6 +461,8 @@ def run_connection(app, key, adapter, *, prompt, cwd, timeout, cancel, edit=Fals
     result = run_agent(adapter, operation, prompt=prompt, cwd=cwd, timeout=timeout, cancel=cancel,
                        env=env, command=command)
     result = classify_result(result, operation)
+    if result.get("error_code") == "QUOTA_EXHAUSTED":
+        record_quota_failure(app, key, adapter, result)
     record_auth_failure(app, key, adapter, result)
     return result
 
@@ -394,8 +491,10 @@ def try_agent(app, match, body):
                    ON CONFLICT(agent_id) DO UPDATE SET tried_ok=1, state='ready',
                    tried_command=excluded.tried_command, error_code=NULL, blocking_code=NULL""",
                 (key, json.dumps(command)))
-    return 200, {field: result.get(field) for field in ("status", "answer", "stdout", "stderr", "error", "error_code")} | {
-        "seconds": time.monotonic() - start}
+    payload = {field: result.get(field) for field in ("status", "answer", "stdout", "stderr", "error", "error_code")}
+    if "retry_after" in result:
+        payload["retry_after"] = result["retry_after"]
+    return 200, payload | {"seconds": time.monotonic() - start}
 
 
 def enable(app, match, body):
@@ -450,6 +549,8 @@ def try_draft(app, match, body):
     if result["status"] == "ok" and not ok:
         result = {**result, "status": "error", "answer": None, "error": "没有收到有效答复"}
     payload = {field: result.get(field) for field in ("status", "answer", "stdout", "stderr", "error", "error_code")}
+    if "retry_after" in result:
+        payload["retry_after"] = result["retry_after"]
     payload["seconds"] = time.monotonic() - start
     if ok:
         payload["trial"] = trial_ticket(app, key, adapter, command)
