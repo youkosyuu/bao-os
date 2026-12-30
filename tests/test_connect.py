@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -216,6 +217,71 @@ class ConnectTests(unittest.TestCase):
             code, listing = self.call("POST", base + "/scan", {})
         agents = {item["id"]: item for item in listing["agents"]}
         self.assertEqual((agents["codex"]["state"], agents["codex"]["error_code"]), ("ready", None))
+
+    def test_old_database_keeps_choices_and_newer_failure_after_restart(self):
+        folder = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"))
+        self.addCleanup(folder.cleanup)
+        db_path = Path(folder.name) / "old.sqlite3"
+        codex = self.app.adapters["codex"]
+        approved = connect.command_approval(codex["run"], codex.get("run_edit"))
+        connection = sqlite3.connect(db_path)
+        connection.execute("""CREATE TABLE agent_state (
+            agent_id TEXT PRIMARY KEY,
+            enabled INTEGER NOT NULL DEFAULT 0,
+            approved_command TEXT,
+            state TEXT NOT NULL DEFAULT 'unchecked',
+            checked_at TEXT,
+            tried_ok INTEGER NOT NULL DEFAULT 0,
+            tried_command TEXT
+        )""")
+        connection.execute(
+            """INSERT INTO agent_state
+               (agent_id, enabled, approved_command, state, checked_at, tried_ok, tried_command)
+               VALUES (?, 1, ?, 'ready', ?, 1, ?)""",
+            ("codex", approved, "2026-06-01T00:00:00+00:00", json.dumps(codex["run"])),
+        )
+        connection.commit()
+        connection.close()
+
+        def route(app, method, path, body=None):
+            for verb, pattern, handler in connect.ROUTES:
+                match = re.fullmatch(pattern, path)
+                if method == verb and match:
+                    return handler(app, match, body)
+            self.fail(path)
+
+        old = Application(ROOT, db_path)
+        self.addCleanup(old.close)
+        agents = {item["id"]: item for item in route(old, "GET", "/api/agents")[1]["agents"]}
+        self.assertEqual((agents["codex"]["state"], agents["codex"]["error_code"],
+                          agents["codex"]["enabled"], agents["codex"]["approved"]),
+                         ("ready", None, True, True))
+        run_id = old.store.create_run("echo", "hello")
+        old.store.finish_run(run_id, dict(status="ok", answer="hi"))
+
+        def fail_codex(adapter, operation, **options):
+            if adapter["name"] == "Codex CLI":
+                return dict(status="error", stdout="", stderr="", launch_error="permission")
+            return dict(status="ok", stdout="", stderr="")
+
+        with patch.object(connect, "run_agent", side_effect=fail_codex):
+            code, payload = route(old, "POST", "/api/agents/scan", {})
+        self.assertEqual(code, 200)
+        agents = {item["id"]: item for item in payload["agents"]}
+        self.assertEqual((agents["codex"]["state"], agents["codex"]["error_code"],
+                          agents["codex"]["enabled"], agents["codex"]["approved"]),
+                         ("error", "CLI_PERMISSION_DENIED", True, True))
+        old.close()
+
+        restarted = Application(ROOT, db_path)
+        self.addCleanup(restarted.close)
+        agents = {item["id"]: item for item in route(restarted, "GET", "/api/agents")[1]["agents"]}
+        self.assertEqual((agents["codex"]["state"], agents["codex"]["error_code"],
+                          agents["codex"]["enabled"], agents["codex"]["approved"]),
+                         ("error", "CLI_PERMISSION_DENIED", True, True))
+        self.assertEqual((restarted.store.get_run(run_id)["status"],
+                          restarted.store.get_run(run_id)["result"]),
+                         ("ok", dict(status="ok", answer="hi")))
 
     def test_scan_keeps_commands_from_imports_inert(self):
         base = "/api/agents"
