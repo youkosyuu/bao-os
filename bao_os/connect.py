@@ -311,7 +311,8 @@ def retry_after_seconds(result):
 def classify_result(result, operation="run"):
     """Add an error_code to a run result without changing its status or raw fields."""
     if result["status"] == "ok":
-        if operation in ("run", "run_edit") and not (result.get("answer") or "").strip():
+        answer = result.get("answer")
+        if operation in ("run", "run_edit") and not (isinstance(answer, str) and answer.strip()):
             result.update(status="error", answer=None, error="没有收到有效答复", error_code="EMPTY_RESPONSE")
         else:
             result.setdefault("error_code", None)
