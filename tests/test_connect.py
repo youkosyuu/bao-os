@@ -517,6 +517,91 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual((item["state"], item["error_code"], item["enabled"], item["approved"]),
                          ("ready", None, False, False))
 
+    def test_regular_call_records_auth_failure_but_plain_answer_words_do_not(self):
+        base = "/api/agents"
+        mode = self.db.parent / "regular-mode.txt"
+        mode.write_text("ok", encoding="utf-8")
+        script = self.db.parent / "regular_tool.py"
+        script.write_text(
+            "import pathlib, sys\n"
+            f"mode = pathlib.Path({str(mode)!r}).read_text().strip()\n"
+            "if mode == 'fail':\n"
+            "    sys.stderr.write('Not logged in · Please run /login\\n')\n"
+            "    sys.exit(1)\n"
+            "if mode == 'words':\n"
+            "    print('未登录也能看这段普通回答')\n"
+            "    sys.exit(0)\n"
+            "print('hello')\n",
+            encoding="utf-8",
+        )
+        config = dict(self.adapter, name="Regular Auth", run=["@python", str(script)])
+        status, imported = self.call("POST", base, dict(id="regular_auth", adapter=config))
+        self.assertEqual(status, 201)
+        command = imported["command"]
+        self.call("POST", base + "/scan", {})
+        self.call("POST", base + "/regular_auth/try", dict(command=command))
+        self.assertTrue(self.call("POST", base + "/regular_auth/enable",
+                                  dict(enabled=True, command=command))[1]["enabled"])
+
+        mode.write_text("fail", encoding="utf-8")
+        result = self.app.ask("regular_auth", "hello")
+        self.assertEqual(result["status"], "error")
+        item = {i["id"]: i for i in self.call("GET", base)[1]["agents"]}["regular_auth"]
+        self.assertEqual((item["state"], item["error_code"], item["enabled"]),
+                         ("login", "AUTH_REQUIRED", True))
+
+        mode.write_text("words", encoding="utf-8")
+        status, result = self.call("POST", base + "/regular_auth/try", dict(command=command))
+        self.assertEqual((status, result["status"]), (200, "ok"))
+        result = self.app.ask("regular_auth", "hello")
+        self.assertEqual((result["status"], result["answer"].strip()), ("ok", "未登录也能看这段普通回答"))
+        item = {i["id"]: i for i in self.call("GET", base)[1]["agents"]}["regular_auth"]
+        self.assertEqual((item["state"], item["error_code"], item["enabled"]),
+                         ("ready", None, True))
+
+    def test_upgrade_with_known_auth_failure_stays_blocked_after_probe_success(self):
+        folder = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"))
+        self.addCleanup(folder.cleanup)
+        db_path = Path(folder.name) / "auth.sqlite3"
+        codex = self.app.adapters["codex"]
+        connection = sqlite3.connect(db_path)
+        connection.execute("""CREATE TABLE agent_state (
+            agent_id TEXT PRIMARY KEY,
+            enabled INTEGER NOT NULL DEFAULT 0,
+            approved_command TEXT,
+            state TEXT NOT NULL DEFAULT 'unchecked',
+            checked_at TEXT,
+            tried_ok INTEGER NOT NULL DEFAULT 0,
+            tried_command TEXT,
+            error_code TEXT
+        )""")
+        connection.execute(
+            """INSERT INTO agent_state
+               (agent_id, enabled, approved_command, state, checked_at, tried_ok, tried_command, error_code)
+               VALUES (?, 1, ?, 'login', ?, 1, ?, 'AUTH_REQUIRED')""",
+            ("codex", connect.command_approval(codex["run"], codex.get("run_edit")),
+             "2026-06-01T00:00:00+00:00", json.dumps(codex["run"])),
+        )
+        connection.commit()
+        connection.close()
+
+        def route(app, method, path, body=None):
+            for verb, pattern, handler in connect.ROUTES:
+                match = re.fullmatch(pattern, path)
+                if method == verb and match:
+                    return handler(app, match, body)
+            self.fail(path)
+
+        upgraded = Application(ROOT, db_path)
+        self.addCleanup(upgraded.close)
+        with patch.object(connect, "run_agent", return_value=dict(status="ok", stdout="", stderr="")):
+            code, listing = route(upgraded, "POST", "/api/agents/scan", {})
+        self.assertEqual(code, 200)
+        item = {i["id"]: i for i in listing["agents"]}["codex"]
+        self.assertEqual((item["state"], item["error_code"], item["enabled"]),
+                         ("login", "AUTH_REQUIRED", True))
+        self.assertNotIn("codex", connect.enabled(upgraded))
+
     def test_scan_keeps_commands_from_imports_inert(self):
         base = "/api/agents"
         self.call("POST", base, dict(id="custom", adapter=self.adapter))

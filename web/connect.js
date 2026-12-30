@@ -15,6 +15,7 @@ const errorHints = {
   DETECT_TIMEOUT: tr("检测超时，可以再扫描一次，或检查程序是否卡住。", "The check timed out. Scan again, or see whether the program is stuck."),
   DETECT_FAILED: tr("检测没有成功，可以再扫描一次或检查程序。", "The check did not succeed. Scan again or inspect the program."),
   AUTH_CHECK_FAILED: tr("登录状态检查失败，可以重试；这不代表需要重新登录。", "Could not check whether you are signed in. Retry; this does not mean you need to sign in again."),
+  AUTH_REQUIRED: tr("目前未登录或登录已失效，请按登录说明处理后再试问。", "You are not signed in, or the sign-in has expired. Follow the sign-in guide, then try again."),
 };
 const errorHint = code => errorHints[code] || (code ? tr("检测遇到未知问题，可以再扫描一次。", "The check hit an unknown problem. Scan again.") : "");
 const stateOrder = { ready: 1, login: 2, unverified: 3, unchecked: 4, error: 5, missing: 6 };

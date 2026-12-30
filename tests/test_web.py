@@ -104,6 +104,8 @@ class WebTests(unittest.TestCase):
              "Could not check whether you are signed in. Retry; this does not mean you need to sign in again."),
             ("检测遇到未知问题，可以再扫描一次。",
              "The check hit an unknown problem. Scan again."),
+            ("目前未登录或登录已失效，请按登录说明处理后再试问。",
+             "You are not signed in, or the sign-in has expired. Follow the sign-in guide, then try again."),
         ]:
             with self.subTest(zh):
                 self.assertIn(f'tr("{zh}", "{en}")', text)
