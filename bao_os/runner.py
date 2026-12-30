@@ -104,6 +104,9 @@ def run_agent(adapter, operation="run", *, prompt="", cwd=None, timeout=60, canc
     except FileNotFoundError as exc:
         result.update(status="error", error=str(exc), launch_error="not_found")
         return result
+    except PermissionError as exc:
+        result.update(status="error", error=str(exc), launch_error="permission")
+        return result
     except (OSError, ValueError) as exc:
         result.update(status="error", error=str(exc), launch_error="failed")
         return result

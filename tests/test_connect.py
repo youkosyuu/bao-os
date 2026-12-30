@@ -150,6 +150,32 @@ class ConnectTests(unittest.TestCase):
                          ("error", "DETECT_FAILED"))
         self.assertEqual((agents["echo"]["state"], agents["echo"]["error_code"]), ("ready", None))
 
+    def test_scan_separates_launch_permission_from_other_launch_failures(self):
+        permission = dict(self.app.adapters["echo"], name="Permission probe",
+                          detect=["@python", "-c", "pass", "permission-probe"])
+        broken = dict(self.app.adapters["echo"], name="Broken probe",
+                      detect=["@python", "-c", "pass", "launch-probe"])
+        self.app.adapters.update(permission_probe=permission, broken_probe=broken)
+        self.app.builtins = self.app.builtins | {"permission_probe", "broken_probe"}
+        real_popen = __import__("subprocess").Popen
+
+        def fake_popen(argv, *args, **options):
+            if "permission-probe" in argv:
+                raise PermissionError(13, "Permission denied")
+            if "launch-probe" in argv:
+                raise OSError(8, "Exec format error")
+            return real_popen(argv, *args, **options)
+
+        with patch("bao_os.runner.subprocess.Popen", side_effect=fake_popen):
+            code, listing = self.call("POST", "/api/agents/scan", {})
+        self.assertEqual(code, 200)
+        agents = {item["id"]: item for item in listing["agents"]}
+        self.assertEqual((agents["permission_probe"]["state"], agents["permission_probe"]["error_code"]),
+                         ("error", "CLI_PERMISSION_DENIED"))
+        self.assertEqual((agents["broken_probe"]["state"], agents["broken_probe"]["error_code"]),
+                         ("error", "CLI_LAUNCH_FAILED"))
+        self.assertEqual((agents["echo"]["state"], agents["echo"]["error_code"]), ("ready", None))
+
     def test_scan_keeps_commands_from_imports_inert(self):
         base = "/api/agents"
         self.call("POST", base, dict(id="custom", adapter=self.adapter))

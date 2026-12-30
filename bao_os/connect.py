@@ -179,6 +179,10 @@ def scan(app, match, body):
                     state = "ready" if logged_in or tried else "login"
                 elif result["detect"].get("launch_error") == "not_found":
                     state, error_code = "missing", "CLI_NOT_FOUND"
+                elif result["detect"].get("launch_error") == "permission":
+                    state, error_code = "error", "CLI_PERMISSION_DENIED"
+                elif result["detect"].get("launch_error") == "failed":
+                    state, error_code = "error", "CLI_LAUNCH_FAILED"
                 elif result["detect"]["status"] == "timeout":
                     state, error_code = "error", "DETECT_TIMEOUT"
                 else:
