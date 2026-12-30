@@ -287,8 +287,9 @@ class ConnectTests(unittest.TestCase):
         base = "/api/agents"
         marker = self.db.parent / "custom-detected"
         detect = ["@python", "-c", f"import pathlib; pathlib.Path(r'{marker}').write_text('ran')"]
-        config = dict(self.adapter, name="Custom probe", detect=detect, login_check=detect,
-                      run=["@python", "-c", "import sys; print(sys.stdin.read())"])
+        run = ["@python", "-c",
+               f"import pathlib, sys; pathlib.Path(r'{marker}').write_text('run'); print(sys.stdin.read())"]
+        config = dict(self.adapter, name="Custom probe", detect=detect, login_check=detect, run=run)
         self.assertEqual(self.call("POST", base, dict(id="custom", adapter=config))[0], 201)
         missing = dict(config, name="Missing custom", run=["bao-missing-custom-for-test"])
         self.assertEqual(self.call("POST", base, dict(id="custom_missing", adapter=missing))[0], 201)
