@@ -98,7 +98,7 @@ function chooseSettings(agent) {
       <p class="muted">${tr("选择 Bao OS 调用 Claude 时加载哪些设置。", "Choose which settings Bao OS loads when it runs Claude.")}</p>
       <div class="settings-fields agent-setting-choices">
         <label><span><input type="radio" name="settingsMode" value="isolated" ${agent.settings_mode === "isolated" ? "checked" : ""}> <strong>${tr("隔离（默认）", "Isolated (default)")}</strong></span>
-          <span class="muted">${tr("不加载任何 Claude 设置、Hooks、MCP 或项目配置。", "Loads no Claude settings, Hooks, MCP, or project configuration.")}</span></label>
+          <span class="muted">${tr("不加载用户、项目或本地设置。已有环境变量仍可能生效。", "Skips user, project and local settings. Existing environment variables may still apply.")}</span></label>
         <label><span><input type="radio" name="settingsMode" value="user" ${agent.settings_mode === "user" ? "checked" : ""}> <strong>${tr("仅用户配置", "User settings only")}</strong></span>
           <span class="muted">${tr("只加载你的用户级设置（~/.claude/settings.json）；不加载项目或本地 .claude 配置，也不会自动扩展。", "Loads only your user-level settings (~/.claude/settings.json); project and local .claude configuration stay off.")}</span></label>
       </div>
@@ -149,6 +149,7 @@ const agentActions = {
     if (!mode) return;
     showToast(tr("正在切换配置来源并重新检测…", "Switching settings source and checking again…"), 60000);
     await api(`agents/${agent.id}/settings`, { settings_mode: mode });
+    delete tried[agent.id];
     await scan();
     showToast(tr("已切换。请确认新命令并试问，再启用。", "Switched. Confirm the new command and try it before enabling."), 5000);
   },

@@ -44,7 +44,7 @@ Switch the interface language (简体中文 / English) and light or dark look in
 
 | Tool | How Bao OS runs it | Tested |
 | --- | --- | --- |
-| Claude Code | To answer, only reading files and web search are allowed, without your own settings or MCP servers. To change files, editing and writing are allowed as well | Greeting answered on 2026-12-29 |
+| Claude Code | Skips user, project and local settings by default. You can opt into user settings on the connections page. These may run hooks. Try again and enable after switching. MCP tools stay off. Chat allows reading and web search, with writes added for editing | Greeting answered on 2026-12-29 |
 | Codex CLI | Read-only sandbox to answer; `workspace-write` to change files | Greeting answered on 2026-12-29 |
 | Antigravity (`agy`) | The command always sets `useG1Credits:false`, so Google AI extra credits are not used. Sandbox to answer, with writing files and running commands denied; `accept-edits` mode to change files, also without running commands | Greeting answered on 2026-12-29 |
 | Gemini CLI, Kimi CLI, OpenCode, Qwen Code, Ollama | Answer questions only; never change files | Not installed on the test machine, not tested |

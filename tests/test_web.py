@@ -156,8 +156,8 @@ class WebTests(unittest.TestCase):
             ("更改配置来源", "Change settings source"),
             ("Claude 配置来源", "Claude settings source"),
             ("隔离（默认）", "Isolated (default)"),
-            ("不加载任何 Claude 设置、Hooks、MCP 或项目配置。",
-             "Loads no Claude settings, Hooks, MCP, or project configuration."),
+            ("不加载用户、项目或本地设置。已有环境变量仍可能生效。",
+             "Skips user, project and local settings. Existing environment variables may still apply."),
             ("仅用户配置", "User settings only"),
             ("只加载你的用户级设置（~/.claude/settings.json）；不加载项目或本地 .claude 配置，也不会自动扩展。",
              "Loads only your user-level settings (~/.claude/settings.json); project and local .claude configuration stay off."),
@@ -177,6 +177,7 @@ class WebTests(unittest.TestCase):
         self.assertIn("box.returnValue === \"ok\"", text)
         self.assertIn("chosen !== agent.settings_mode ? chosen : null", text)
         self.assertIn("api(`agents/${agent.id}/settings`, { settings_mode: mode })", text)
+        self.assertIn("delete tried[agent.id]", text)
         self.assertIn('data-agent-action="settings"', text)
 
     def test_every_call_of_the_page_has_a_route(self):
