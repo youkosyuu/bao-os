@@ -42,6 +42,7 @@ def resume(app):
     app.scan_lock = threading.Lock()
     app.builtins = frozenset(app.adapters)
     app.quota_cache = {}
+    app.connect_generation = {}
     custom = load_adapters(app.data_dir / "agents")
     if custom.keys() & app.builtins:
         raise ValueError("duplicate built-in adapter ID")
@@ -101,6 +102,28 @@ def command_approval(command, edit_command):
     if edit_command is None:
         return json.dumps(command)
     return json.dumps({"command": command, "edit_command": edit_command})
+
+
+def _generation(app, key):
+    return app.connect_generation.get(key, 0)
+
+
+def _bump_generation(app, key):
+    app.connect_generation[key] = app.connect_generation.get(key, 0) + 1
+
+
+def _fingerprint(adapter):
+    return json.dumps(adapter, sort_keys=True, ensure_ascii=True)
+
+
+def _snapshot(app, key, adapter):
+    return _generation(app, key), _fingerprint(adapter)
+
+
+def _still_current(app, key, adapter, snapshot):
+    if app.adapters.get(key) is not adapter:
+        return False
+    return snapshot is None or snapshot == _snapshot(app, key, adapter)
 
 
 def agent(app, key):
@@ -184,11 +207,11 @@ def explicit_auth_failure(result):
     return bool(AUTH_DIAGNOSTIC.search("\n".join(fields)))
 
 
-def record_auth_failure(app, key, adapter, result):
+def record_auth_failure(app, key, adapter, result, snapshot=None):
     if not explicit_auth_failure(result) or app.adapters.get(key) is not adapter:
         return False
     with app.connect_lock, closing(app.store.connect()) as db, db:
-        if app.adapters.get(key) is not adapter:
+        if not _still_current(app, key, adapter, snapshot):
             return False
         db.execute(
             """INSERT INTO agent_state (agent_id, state, error_code, blocking_code)
@@ -197,14 +220,15 @@ def record_auth_failure(app, key, adapter, result):
                blocking_code='AUTH_REQUIRED', tried_ok=0, tried_command=NULL""",
             (key,),
         )
+        _bump_generation(app, key)
     return True
 
 
-def record_quota_failure(app, key, adapter, result):
+def record_quota_failure(app, key, adapter, result, snapshot=None):
     if result.get("error_code") != "QUOTA_EXHAUSTED" or app.adapters.get(key) is not adapter:
         return False
     with app.connect_lock, closing(app.store.connect()) as db, db:
-        if app.adapters.get(key) is not adapter:
+        if not _still_current(app, key, adapter, snapshot):
             return False
         row = db.execute(
             "SELECT state, error_code, blocking_code FROM agent_state WHERE agent_id=?", (key,)
@@ -219,6 +243,7 @@ def record_quota_failure(app, key, adapter, result):
                blocking_code='QUOTA_EXHAUSTED'""",
             (key,),
         )
+        _bump_generation(app, key)
     return True
 
 
@@ -362,12 +387,33 @@ def listing(app, match, body):
 def scan(app, match, body):
     with app.scan_lock:
         with app.connect_lock:
-            entries = list(app.adapters.items())
+            entries = [(key, adapter, _snapshot(app, key, adapter))
+                       for key, adapter in app.adapters.items()]
         with ThreadPoolExecutor(max_workers=max(1, len(entries))) as pool:
-            results = list(pool.map(lambda entry: probe(app, *entry, PROBE_SECONDS), entries))
+            results = list(pool.map(lambda entry: probe(app, entry[0], entry[1], PROBE_SECONDS), entries))
         with app.connect_lock, closing(app.store.connect()) as db, db:
-            for (key, adapter), result in zip(entries, results):
+            for (key, adapter, snapshot), result in zip(entries, results):
                 if app.adapters.get(key) is not adapter:
+                    continue
+                if snapshot[1] != _fingerprint(adapter):
+                    previous = db.execute(
+                        "SELECT approved_command, tried_command FROM agent_state WHERE agent_id=?", (key,)
+                    ).fetchone()
+                    if previous:
+                        command, edit_command = connection_commands(app, key, adapter)
+                        if (previous["approved_command"] is not None
+                                and previous["approved_command"] != command_approval(command, edit_command)):
+                            db.execute("UPDATE agent_state SET approved_command=NULL WHERE agent_id=?", (key,))
+                        if (previous["tried_command"] is not None
+                                and previous["tried_command"] != json.dumps(command)):
+                            db.execute("UPDATE agent_state SET tried_ok=0, tried_command=NULL WHERE agent_id=?", (key,))
+                        db.execute(
+                            """UPDATE agent_state SET blocking_code=NULL, state='unchecked',
+                               error_code=NULL WHERE agent_id=?""", (key,),
+                        )
+                        _bump_generation(app, key)
+                    continue
+                if snapshot[0] != _generation(app, key):
                     continue
                 if result["quota"] is not None:
                     app.quota_cache[key] = time.monotonic(), result["quota"]
@@ -436,6 +482,7 @@ def scan(app, match, body):
                        checked_at=excluded.checked_at, error_code=excluded.error_code""",
                     (key, state, result["checked_at"], error_code),
                 )
+                _bump_generation(app, key)
     return listing(app, match, body)
 
 
@@ -445,6 +492,8 @@ def status(app, match, body):
 
 def run_connection(app, key, adapter, *, prompt, cwd, timeout, cancel, edit=False, command=None):
     env = local_environment(app, key)
+    with app.connect_lock:
+        snapshot = _snapshot(app, key, adapter) if app.adapters.get(key) is adapter else None
     if adapter["run"][0] == "@python":
         env = {**os.environ, "PYTHONPATH": str(app.root.resolve())}
     if key == "opencode" and key in app.builtins:
@@ -462,8 +511,8 @@ def run_connection(app, key, adapter, *, prompt, cwd, timeout, cancel, edit=Fals
                        env=env, command=command)
     result = classify_result(result, operation)
     if result.get("error_code") == "QUOTA_EXHAUSTED":
-        record_quota_failure(app, key, adapter, result)
-    record_auth_failure(app, key, adapter, result)
+        record_quota_failure(app, key, adapter, result, snapshot)
+    record_auth_failure(app, key, adapter, result, snapshot)
     return result
 
 
@@ -474,6 +523,7 @@ def try_agent(app, match, body):
         command, _ = connection_commands(app, key, adapter)
         if command is None or body.get("command") != command:
             return 409, {"error": "请先确认当前完整命令", "command": command}
+        snapshot = _snapshot(app, key, adapter)
     start = time.monotonic()
     cwd = app.data_dir / "chat"
     cwd.mkdir(exist_ok=True)
@@ -484,13 +534,15 @@ def try_agent(app, match, body):
     if result["status"] == "ok" and not ok:
         result = {**result, "status": "error", "answer": None, "error": "没有收到有效答复"}
     with app.connect_lock, closing(app.store.connect()) as db, db:
-        if app.adapters.get(key) is adapter and ok:
+        if ok and _still_current(app, key, adapter, snapshot) \
+                and command == connection_commands(app, key, adapter)[0]:
             db.execute(
                 """INSERT INTO agent_state (agent_id, tried_ok, state, tried_command)
                    VALUES (?, 1, 'ready', ?)
                    ON CONFLICT(agent_id) DO UPDATE SET tried_ok=1, state='ready',
                    tried_command=excluded.tried_command, error_code=NULL, blocking_code=NULL""",
                 (key, json.dumps(command)))
+            _bump_generation(app, key)
     payload = {field: result.get(field) for field in ("status", "answer", "stdout", "stderr", "error", "error_code")}
     if "retry_after" in result:
         payload["retry_after"] = result["retry_after"]
@@ -584,6 +636,7 @@ def add(app, match, body):
                 db.execute(
                     """INSERT INTO agent_state (agent_id, tried_ok, state, tried_command)
                        VALUES (?, 1, 'ready', ?)""", (key, json.dumps(command)))
+        _bump_generation(app, key)
         return 201, agent(app, key)
 
 
@@ -605,6 +658,7 @@ def delete(app, match, body):
         del app.adapters[key]
         with closing(app.store.connect()) as db, db:
             db.execute("DELETE FROM agent_state WHERE agent_id=?", (key,))
+        _bump_generation(app, key)
     return 200, {"ok": True}
 
 

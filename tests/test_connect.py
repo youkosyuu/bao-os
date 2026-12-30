@@ -4,6 +4,7 @@ import re
 import sqlite3
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -808,6 +809,250 @@ class ConnectTests(unittest.TestCase):
         item = {i["id"]: i for i in self.call("GET", "/api/agents")[1]["agents"]}["quota_probe"]
         self.assertEqual((item["state"], item["error_code"], item["enabled"]), ("ready", None, True))
         self.assertIn("quota_probe", connect.enabled(self.app))
+
+    def test_sensitive_marker_in_raw_output_does_not_enter_agent_listing_or_code(self):
+        base = "/api/agents"
+        marker = "bao-fake-secret-marker-9f3a"
+        script = self.db.parent / "marker_tool.py"
+        script.write_text(f"import sys\nsys.stderr.write('{marker}')\nsys.exit(1)\n", encoding="utf-8")
+        config = dict(self.adapter, name="Marker Tool", run=["@python", str(script)])
+        status, imported = self.call("POST", base, dict(id="marker_tool", adapter=config))
+        self.assertEqual(status, 201)
+        self.call("POST", base + "/scan", {})
+        status, result = self.call("POST", base + "/marker_tool/try", dict(command=imported["command"]))
+        self.assertEqual((status, result["status"], result["error_code"]), (200, "error", "UNKNOWN_ERROR"))
+        self.assertNotIn(marker, result["error_code"])
+        listing = self.call("GET", base)[1]
+        self.assertNotIn(marker, json.dumps(listing, ensure_ascii=False))
+
+    def test_old_scan_failure_cannot_overwrite_a_newer_successful_trial(self):
+        base = "/api/agents"
+        key = "race_tool"
+        adapter = dict(self.adapter, name="Race Tool", detect=["@python", "-c", "pass"],
+                       login_check=["@python", "-c", "pass"], run=["@python", "-c", "print('hello')"])
+        self.app.adapters[key] = adapter
+        self.app.builtins = self.app.builtins | {key}
+        self.call("POST", base + "/scan", {})
+        command = adapter["run"]
+        self.assertTrue(self.call("POST", base + f"/{key}/enable",
+                                  dict(enabled=True, command=command))[1]["enabled"])
+        started, release = threading.Event(), threading.Event()
+
+        def fake_run(adapter, operation, **options):
+            if adapter["name"] == "Race Tool":
+                if operation == "run":
+                    return dict(status="ok", answer="fresh", stdout="fresh", stderr="", returncode=0, error=None)
+                if operation == "detect" and not started.is_set():
+                    started.set()
+                    self.assertTrue(release.wait(5))
+                    return dict(status="timeout", answer=None, stdout="", stderr="", returncode=None, error=None)
+            return dict(status="ok", answer=None, stdout="", stderr="", returncode=0, error=None)
+
+        errors = []
+        with patch.object(connect, "run_agent", side_effect=fake_run):
+            def old_scan():
+                try:
+                    self.call("POST", base + "/scan", {})
+                except BaseException as exc:
+                    errors.append(exc)
+
+            thread = threading.Thread(target=old_scan)
+            thread.start()
+            try:
+                self.assertTrue(started.wait(5), "old scan did not start")
+                status, result = self.call("POST", base + f"/{key}/try", dict(command=command))
+                self.assertEqual((status, result["status"], result["answer"]), (200, "ok", "fresh"))
+            finally:
+                release.set()
+                thread.join(5)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+        item = {i["id"]: i for i in self.call("GET", base)[1]["agents"]}[key]
+        self.assertEqual((item["state"], item["error_code"], item["enabled"], item["approved"]),
+                         ("ready", None, True, True))
+
+    def test_old_scan_success_cannot_clear_a_newer_auth_failure(self):
+        base = "/api/agents"
+        key = "race_auth"
+        adapter = dict(self.adapter, name="Race Auth", detect=["@python", "-c", "pass"],
+                       login_check=["@python", "-c", "pass"], run=["@python", "-c", "print('hello')"])
+        self.app.adapters[key] = adapter
+        self.app.builtins = self.app.builtins | {key}
+        self.call("POST", base + "/scan", {})
+        command = adapter["run"]
+        self.assertTrue(self.call("POST", base + f"/{key}/enable",
+                                  dict(enabled=True, command=command))[1]["enabled"])
+        started, release = threading.Event(), threading.Event()
+
+        def fake_run(adapter, operation, **options):
+            if adapter["name"] == "Race Auth":
+                if operation == "detect" and not started.is_set():
+                    started.set()
+                    self.assertTrue(release.wait(5))
+                    return dict(status="ok", answer=None, stdout="", stderr="", returncode=0, error=None)
+                if operation == "login_check":
+                    return dict(status="ok", answer=None, stdout="", stderr="", returncode=0, error=None)
+                if operation == "run":
+                    return dict(status="error", answer=None, stdout="", stderr="Not logged in · Please run /login",
+                                returncode=1, error=None)
+            return dict(status="ok", answer=None, stdout="", stderr="", returncode=0, error=None)
+
+        errors = []
+        with patch.object(connect, "run_agent", side_effect=fake_run):
+            def old_scan():
+                try:
+                    self.call("POST", base + "/scan", {})
+                except BaseException as exc:
+                    errors.append(exc)
+
+            thread = threading.Thread(target=old_scan)
+            thread.start()
+            try:
+                self.assertTrue(started.wait(5), "old scan did not start")
+                status, result = self.call("POST", base + f"/{key}/try", dict(command=command))
+                self.assertEqual((status, result["status"], result["error_code"]), (200, "error", "AUTH_REQUIRED"))
+            finally:
+                release.set()
+                thread.join(5)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+        item = {i["id"]: i for i in self.call("GET", base)[1]["agents"]}[key]
+        self.assertEqual((item["state"], item["error_code"], item["enabled"], item["approved"]),
+                         ("login", "AUTH_REQUIRED", True, True))
+
+    def test_stale_trial_result_cannot_verify_a_changed_command(self):
+        base = "/api/agents"
+        script = self.db.parent / "changing.py"
+        script.write_text("print('old reply')\n", encoding="utf-8")
+        config = dict(self.adapter, name="Changing Tool", run=["@python", str(script)])
+        status, imported = self.call("POST", base, dict(id="changing", adapter=config))
+        self.assertEqual(status, 201)
+        old_command = imported["command"]
+        self.call("POST", base + "/scan", {})
+        started, release = threading.Event(), threading.Event()
+
+        def fake_run(adapter, operation, **options):
+            if not started.is_set():
+                started.set()
+                self.assertTrue(release.wait(5))
+            return dict(status="ok", answer="old reply", stdout="old reply", stderr="", returncode=0, error=None)
+
+        errors = []
+        with patch.object(connect, "run_agent", side_effect=fake_run):
+            def old_try():
+                try:
+                    self.call("POST", base + "/changing/try", dict(command=old_command))
+                except BaseException as exc:
+                    errors.append(exc)
+
+            thread = threading.Thread(target=old_try)
+            thread.start()
+            try:
+                self.assertTrue(started.wait(5), "old trial did not start")
+                self.app.adapters["changing"]["run"] = ["@python", "-c", "print('new reply')"]
+                new_command = connect.connection_commands(
+                    self.app, "changing", self.app.adapters["changing"])[0]
+            finally:
+                release.set()
+                thread.join(5)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+        item = {i["id"]: i for i in self.call("GET", base)[1]["agents"]}["changing"]
+        self.assertEqual((item["state"], item["error_code"], item["enabled"]), ("unverified", None, False))
+        self.assertEqual(self.call("POST", base + "/changing/enable",
+                                   dict(enabled=True, command=new_command))[0], 409)
+
+    def test_stale_results_cannot_verify_a_recreated_same_id_tool(self):
+        base = "/api/agents"
+        old_script = self.db.parent / "reborn_old.py"
+        new_script = self.db.parent / "reborn_new.py"
+        old_script.write_text("print('old reply')\n", encoding="utf-8")
+        new_script.write_text("print('new reply')\n", encoding="utf-8")
+
+        old_config = dict(self.adapter, name="Old Reborn", run=["@python", str(old_script)])
+        new_config = dict(self.adapter, name="New Reborn", run=["@python", str(new_script)])
+        status, imported = self.call("POST", base, dict(id="reborn", adapter=old_config))
+        self.assertEqual(status, 201)
+        started, release = threading.Event(), threading.Event()
+        real_resolve = connect.resolve_executable
+
+        def blocking_resolve(adapter, operation):
+            if adapter.get("name") == "Old Reborn":
+                started.set()
+                self.assertTrue(release.wait(5))
+            return real_resolve(adapter, operation)
+
+        errors = []
+        with patch.object(connect, "resolve_executable", side_effect=blocking_resolve):
+            thread = threading.Thread(target=lambda: self._scan_catching(errors))
+            thread.start()
+            try:
+                self.assertTrue(started.wait(5), "old scan did not start")
+                self.assertEqual(self.call("POST", base + "/reborn/delete", {})[0], 200)
+                status, added = self.call("POST", base, dict(id="reborn", adapter=new_config))
+                self.assertEqual(status, 201)
+                new_command = added["command"]
+            finally:
+                release.set()
+                thread.join(5)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+        item = {i["id"]: i for i in self.call("GET", base)[1]["agents"]}["reborn"]
+        self.assertEqual((item["state"], item["error_code"], item["enabled"], item["approved"]),
+                         ("unchecked", None, False, False))
+        self.assertEqual(self.call("POST", base + "/reborn/enable",
+                                   dict(enabled=True, command=new_command))[0], 409)
+        self.call("POST", base + "/scan", {})
+        item = {i["id"]: i for i in self.call("GET", base)[1]["agents"]}["reborn"]
+        self.assertEqual(item["state"], "unverified")
+
+        old_config = dict(self.adapter, name="Old Reborn Trial", run=["@python", str(old_script)])
+        status, imported = self.call("POST", base, dict(id="reborn_try", adapter=old_config))
+        self.assertEqual(status, 201)
+        old_command = imported["command"]
+        self.call("POST", base + "/scan", {})
+        started, release = threading.Event(), threading.Event()
+        errors.clear()
+
+        def fake_run(adapter, operation, **options):
+            if not started.is_set():
+                started.set()
+                self.assertTrue(release.wait(5))
+            return dict(status="ok", answer="old reply", stdout="old reply", stderr="",
+                        returncode=0, error=None, launch_error=None)
+
+        with patch.object(connect, "run_agent", side_effect=fake_run):
+            thread = threading.Thread(target=lambda: self._try_catching("reborn_try", old_command, errors))
+            thread.start()
+            try:
+                self.assertTrue(started.wait(5), "old trial did not start")
+                self.assertEqual(self.call("POST", base + "/reborn_try/delete", {})[0], 200)
+                new_trial = dict(self.adapter, name="New Reborn Trial", run=["@python", str(new_script)])
+                status, added = self.call("POST", base, dict(id="reborn_try", adapter=new_trial))
+                self.assertEqual(status, 201)
+                new_trial_command = added["command"]
+            finally:
+                release.set()
+                thread.join(5)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+        item = {i["id"]: i for i in self.call("GET", base)[1]["agents"]}["reborn_try"]
+        self.assertEqual((item["state"], item["error_code"], item["enabled"], item["approved"]),
+                         ("unchecked", None, False, False))
+        self.assertEqual(self.call("POST", base + "/reborn_try/enable",
+                                   dict(enabled=True, command=new_trial_command))[0], 409)
+
+    def _scan_catching(self, errors):
+        try:
+            self.call("POST", "/api/agents/scan", {})
+        except BaseException as exc:
+            errors.append(exc)
+
+    def _try_catching(self, key, command, errors):
+        try:
+            self.call("POST", f"/api/agents/{key}/try", dict(command=command))
+        except BaseException as exc:
+            errors.append(exc)
 
     def test_scan_keeps_commands_from_imports_inert(self):
         base = "/api/agents"
