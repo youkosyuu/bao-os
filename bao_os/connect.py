@@ -32,6 +32,8 @@ ITEM = API + rf"/({ID})"
 # Tools built on Node.js need longer for their first start on Windows.
 PROBE_SECONDS = 20 if system.WINDOWS else 5
 PROMPT = "请只回复一句问候，不调用工具，不访问文件。"
+TRANSIENT_ERRORS = frozenset({"DETECT_TIMEOUT", "DETECT_FAILED", "AUTH_CHECK_FAILED"})
+RELIABLE_STATES = frozenset({"ready", "login"})
 
 
 def resume(app):
@@ -168,15 +170,16 @@ def scan(app, match, body):
                     continue
                 if result["quota"] is not None:
                     app.quota_cache[key] = time.monotonic(), result["quota"]
+                previous = db.execute(
+                    "SELECT state, tried_command FROM agent_state WHERE agent_id=?", (key,)
+                ).fetchone()
+                previous_state = previous["state"] if previous else "unchecked"
                 state, error_code = "missing", None
                 if result["detect"]["status"] == "ok":
                     login = result["login_check"]
                     if login is not None and login["status"] != "ok":
                         state, error_code = "error", "AUTH_CHECK_FAILED"
                     else:
-                        previous = db.execute(
-                            "SELECT tried_command FROM agent_state WHERE agent_id=?", (key,)
-                        ).fetchone()
                         tried = (login is None and previous
                                  and previous["tried_command"] == json.dumps(connection_commands(app, key, adapter)[0]))
                         state = "ready" if (login or {}).get("status") == "ok" or tried else "login"
@@ -190,6 +193,8 @@ def scan(app, match, body):
                     state, error_code = "error", "DETECT_TIMEOUT"
                 else:
                     state, error_code = "error", "DETECT_FAILED"
+                if error_code in TRANSIENT_ERRORS and previous_state in RELIABLE_STATES:
+                    state = previous_state
                 db.execute(
                     """INSERT INTO agent_state (agent_id, state, checked_at, error_code) VALUES (?, ?, ?, ?)
                        ON CONFLICT(agent_id) DO UPDATE SET state=excluded.state,

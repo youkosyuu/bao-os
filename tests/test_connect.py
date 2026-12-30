@@ -189,6 +189,34 @@ class ConnectTests(unittest.TestCase):
                          ("error", "AUTH_CHECK_FAILED"))
         self.assertEqual((agents["echo"]["state"], agents["echo"]["error_code"]), ("ready", None))
 
+    def test_scan_keeps_a_ready_conclusion_through_a_temporary_detect_timeout(self):
+        base = "/api/agents"
+
+        def ok_run(adapter, operation, **options):
+            return dict(status="ok", stdout="", stderr="")
+
+        def timeout_codex(adapter, operation, **options):
+            if adapter["name"] == "Codex CLI" and operation == "detect":
+                return dict(status="timeout", stdout="", stderr="")
+            return dict(status="ok", stdout="", stderr="")
+
+        with patch.object(connect, "run_agent", side_effect=ok_run):
+            self.call("POST", base + "/scan", {})
+        with patch.object(connect, "run_agent", side_effect=timeout_codex):
+            code, listing = self.call("POST", base + "/scan", {})
+        self.assertEqual(code, 200)
+        agents = {item["id"]: item for item in listing["agents"]}
+        self.assertEqual((agents["codex"]["state"], agents["codex"]["error_code"]),
+                         ("ready", "DETECT_TIMEOUT"))
+        self.assertEqual((agents["echo"]["state"], agents["echo"]["error_code"]), ("ready", None))
+        persisted = {item["id"]: item for item in self.call("GET", base)[1]["agents"]}
+        self.assertEqual((persisted["codex"]["state"], persisted["codex"]["error_code"]),
+                         ("ready", "DETECT_TIMEOUT"))
+        with patch.object(connect, "run_agent", side_effect=ok_run):
+            code, listing = self.call("POST", base + "/scan", {})
+        agents = {item["id"]: item for item in listing["agents"]}
+        self.assertEqual((agents["codex"]["state"], agents["codex"]["error_code"]), ("ready", None))
+
     def test_scan_keeps_commands_from_imports_inert(self):
         base = "/api/agents"
         self.call("POST", base, dict(id="custom", adapter=self.adapter))
