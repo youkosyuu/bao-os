@@ -200,6 +200,13 @@ def local_environment(app, key):
     return None
 
 
+NETWORK_DIAGNOSTIC = re.compile(
+    r"\b(?:ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT)\b"
+    r"|\bnetwork error\b|\bfetch failed\b|\bconnection (?:reset|refused|closed|timed out)\b",
+    re.I,
+)
+
+
 def classify_result(result, operation="run"):
     """Add an error_code to a run result without changing its status or raw fields."""
     if result["status"] == "ok":
@@ -211,6 +218,20 @@ def classify_result(result, operation="run"):
         result["error_code"] = "REQUEST_TIMEOUT" if operation in ("run", "run_edit") else "DETECT_TIMEOUT"
     elif result["status"] == "cancelled":
         result["error_code"] = "CANCELLED"
+    elif result["status"] == "error":
+        if result.get("error_code"):
+            pass
+        elif explicit_auth_failure(result):
+            result["error_code"] = "AUTH_REQUIRED"
+        elif result.get("launch_error") == "not_found":
+            result["error_code"] = "CLI_NOT_FOUND"
+        elif result.get("launch_error") == "permission":
+            result["error_code"] = "CLI_PERMISSION_DENIED"
+        elif result.get("launch_error") == "failed":
+            result["error_code"] = "CLI_LAUNCH_FAILED"
+        else:
+            message = "\n".join(str(result.get(field) or "") for field in ("stderr", "stdout", "error"))
+            result["error_code"] = "NETWORK_ERROR" if NETWORK_DIAGNOSTIC.search(message) else "UNKNOWN_ERROR"
     else:
         result.setdefault("error_code", None)
     return result

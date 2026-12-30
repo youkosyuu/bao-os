@@ -626,6 +626,59 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual((status, result["status"], result["answer"].strip(), result["error_code"]),
                          (200, "ok", "hello again", None))
 
+    def test_trial_failures_are_classified_without_creating_success_records(self):
+        base = "/api/agents"
+        mode = self.db.parent / "failure_mode.txt"
+        mode.write_text("ok", encoding="utf-8")
+        script = self.db.parent / "failure_tool.py"
+        script.write_text(
+            "import pathlib, sys\n"
+            f"mode = pathlib.Path({str(mode)!r}).read_text().strip()\n"
+            "if mode == 'network':\n"
+            "    sys.stderr.write('fetch failed: ECONNRESET'); sys.exit(1)\n"
+            "if mode == 'unknown':\n"
+            "    sys.stderr.write('boom'); sys.exit(7)\n"
+            "if mode == 'empty':\n"
+            "    sys.stdout.write('   \\n'); sys.exit(0)\n"
+            "print('hello')\n",
+            encoding="utf-8",
+        )
+        config = dict(self.adapter, name="Failure Tool", run=["@python", str(script)])
+        status, imported = self.call("POST", base, dict(id="failure_tool", adapter=config))
+        self.assertEqual(status, 201)
+        command = imported["command"]
+        self.call("POST", base + "/scan", {})
+        for name, expected in (("network", "NETWORK_ERROR"), ("unknown", "UNKNOWN_ERROR"),
+                               ("empty", "EMPTY_RESPONSE")):
+            with self.subTest(name):
+                mode.write_text(name, encoding="utf-8")
+                status, result = self.call("POST", base + "/failure_tool/try", dict(command=command))
+                self.assertEqual(status, 200)
+                self.assertEqual((result["status"], result["error_code"]), ("error", expected))
+                self.assertEqual(self.call("POST", base + "/failure_tool/enable",
+                                           dict(enabled=True, command=command))[0], 409)
+                item = {i["id"]: i for i in self.call("GET", base)[1]["agents"]}["failure_tool"]
+                self.assertEqual((item["state"], item["error_code"], item["enabled"]),
+                                 ("unverified", None, False))
+        with patch.object(connect, "run_agent", return_value=dict(
+                status="cancelled", answer=None, stdout="", stderr="", returncode=None, error=None)):
+            status, result = self.call("POST", base + "/failure_tool/try", dict(command=command))
+        self.assertEqual((status, result["status"], result["error_code"]), (200, "cancelled", "CANCELLED"))
+        self.assertEqual(self.call("POST", base + "/failure_tool/enable",
+                                   dict(enabled=True, command=command))[0], 409)
+
+        bad_format = dict(self.adapter, name="Format Tool", run=["@python", "-c", "print('not json')"],
+                          output={"mode": "json", "field": "value"})
+        status, formatted = self.call("POST", base, dict(id="format_tool", adapter=bad_format))
+        self.assertEqual(status, 201)
+        self.call("POST", base + "/scan", {})
+        status, result = self.call("POST", base + "/format_tool/try", dict(command=formatted["command"]))
+        self.assertEqual((status, result["status"], result["error_code"]), (200, "error", "INVALID_OUTPUT"))
+        self.assertEqual(self.call("POST", base + "/format_tool/enable",
+                                   dict(enabled=True, command=formatted["command"]))[0], 409)
+        item = {i["id"]: i for i in self.call("GET", base)[1]["agents"]}["format_tool"]
+        self.assertEqual((item["state"], item["error_code"], item["enabled"]), ("unverified", None, False))
+
     def test_scan_keeps_commands_from_imports_inert(self):
         base = "/api/agents"
         self.call("POST", base, dict(id="custom", adapter=self.adapter))

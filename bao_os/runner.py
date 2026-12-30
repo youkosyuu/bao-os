@@ -151,5 +151,5 @@ def run_agent(adapter, operation="run", *, prompt="", cwd=None, timeout=60, canc
         try:
             result["answer"] = parse_answer(result["stdout"], adapter["output"])
         except ValueError as exc:
-            result.update(status="error", error=str(exc))
+            result.update(status="error", error=str(exc), error_code="INVALID_OUTPUT")
     return result
