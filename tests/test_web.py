@@ -106,6 +106,15 @@ class WebTests(unittest.TestCase):
              "The check hit an unknown problem. Scan again."),
             ("目前未登录或登录已失效，请按登录说明处理后再试问。",
              "You are not signed in, or the sign-in has expired. Follow the sign-in guide, then try again."),
+            ("请求超时，请稍后重试。", "The request timed out. Try again."),
+            ("网络连接异常，请稍后重试。", "Network problem. Try again later."),
+            ("工具没有返回有效回答，请重试。", "The tool returned no usable answer. Try again."),
+            ("工具返回的格式不符合要求，请检查接入配置后重试。",
+             "The tool returned an unexpected format. Check the connection and try again."),
+            ("这次请求没有成功，请稍后重试。", "This request did not succeed. Try again later."),
+            ("暂时被限流，请稍后重试。", "Temporarily rate limited. Try again later."),
+            ("额度已耗尽，请稍后再试或更换接入。", "Quota is used up. Try again later or use another connection."),
+            ("已取消。", "Cancelled."),
         ]:
             with self.subTest(zh):
                 self.assertIn(f'tr("{zh}", "{en}")', text)
@@ -122,6 +131,15 @@ class WebTests(unittest.TestCase):
         self.assertNotIn('agent.state === "error" ? official', text)
         self.assertRegex(text, r"stateOrder\s*=\s*\{[^}]*unverified:\s*3[^}]*error:\s*5[^}]*\}")
         self.assertRegex(text, r"stateOrder\[agent\.state\]\s*\?\?\s*7")
+
+    def test_connect_page_shows_only_sanitized_attempt_errors(self):
+        text = (WEB / "connect.js").read_text("utf-8")
+        self.assertNotIn("result.stderr", text)
+        self.assertNotIn("result.stdout", text)
+        self.assertNotRegex(text, r"result\.error(?!_code)")
+        self.assertRegex(text, r"const failureHint = code => errorHints\[code\]")
+        self.assertIn("failureHint(result.error_code)", text)
+        self.assertIn("retryNote(result.retry_after)", text)
 
     def test_connect_page_offers_try_for_unverified_without_showing_login(self):
         text = (WEB / "connect.js").read_text("utf-8")

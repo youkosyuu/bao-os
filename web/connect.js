@@ -16,8 +16,18 @@ const errorHints = {
   DETECT_FAILED: tr("检测没有成功，可以再扫描一次或检查程序。", "The check did not succeed. Scan again or inspect the program."),
   AUTH_CHECK_FAILED: tr("登录状态检查失败，可以重试；这不代表需要重新登录。", "Could not check whether you are signed in. Retry; this does not mean you need to sign in again."),
   AUTH_REQUIRED: tr("目前未登录或登录已失效，请按登录说明处理后再试问。", "You are not signed in, or the sign-in has expired. Follow the sign-in guide, then try again."),
+  REQUEST_TIMEOUT: tr("请求超时，请稍后重试。", "The request timed out. Try again."),
+  NETWORK_ERROR: tr("网络连接异常，请稍后重试。", "Network problem. Try again later."),
+  EMPTY_RESPONSE: tr("工具没有返回有效回答，请重试。", "The tool returned no usable answer. Try again."),
+  INVALID_OUTPUT: tr("工具返回的格式不符合要求，请检查接入配置后重试。", "The tool returned an unexpected format. Check the connection and try again."),
+  UNKNOWN_ERROR: tr("这次请求没有成功，请稍后重试。", "This request did not succeed. Try again later."),
+  RATE_LIMITED: tr("暂时被限流，请稍后重试。", "Temporarily rate limited. Try again later."),
+  QUOTA_EXHAUSTED: tr("额度已耗尽，请稍后再试或更换接入。", "Quota is used up. Try again later or use another connection."),
+  CANCELLED: tr("已取消。", "Cancelled."),
 };
 const errorHint = code => errorHints[code] || (code ? tr("检测遇到未知问题，可以再扫描一次。", "The check hit an unknown problem. Scan again.") : "");
+const failureHint = code => errorHints[code] || (code ? tr("这次请求没有成功，请稍后重试。", "This request did not succeed. Try again later.") : tr("没有收到有效答复", "No usable answer arrived"));
+const retryNote = seconds => Number.isFinite(seconds) ? tr(`（约 ${seconds} 秒后可重试）`, ` (try again in about ${seconds}s)`) : "";
 const stateOrder = { ready: 1, login: 2, unverified: 3, unchecked: 4, error: 5, missing: 6 };
 const abilities = { chat: tr("聊天", "Chat"), edit_files: tr("改文件", "Files"), web: tr("上网", "Web"), draw: tr("画图", "Pictures") };
 const commandLine = argv => !argv ? tr("没找到这个程序", "Program not found") : argv.map(part => /^[\w@%+=:,./-]+$/.test(part) ? part : `'${part.replaceAll("'", `'\\''`)}'`).join(" ");
@@ -79,7 +89,7 @@ async function askGreeting(agent) {
   const result = await api(`agents/${agent.id}/try`, { command: agent.command });
   const ok = result.status === "ok" && Boolean(result.answer && result.answer.trim());
   tried[agent.id] = ok ? `${tr("它回答了：", "It said: ")}${said(result.answer)}`
-    : `${tr("没答上来：", "No answer: ")}${(said(result.error) || result.stderr || result.stdout || "").trim().slice(0, 300)}`;
+    : `${tr("没答上来：", "No answer: ")}${failureHint(result.error_code)}${retryNote(result.retry_after)}`;
   showToast(ok ? tr("试成功了", "It works") : tr("没答上来", "No answer"));
   return ok;
 }
