@@ -89,6 +89,38 @@ class WebTests(unittest.TestCase):
             self.assertNotRegex(text, r'\sstyle="|\sonclick="', script.name)
             self.assertNotRegex(text, r"fetch\((?!\"/api/\")", script.name)
 
+    def test_connect_page_explains_check_failures_in_both_languages(self):
+        text = (WEB / "connect.js").read_text("utf-8")
+        for zh, en in [
+            ("检测失败", "Check failed"),
+            ("状态未知", "Unknown state"),
+            ("没找到这个程序，可以安装或检查路径。", "Program not found. Install it or check the path."),
+            ("没有权限启动这个程序，请检查权限。", "No permission to start this program. Check its permissions."),
+            ("程序启动失败，请检查安装是否完整。", "The program could not start. Check that it is installed correctly."),
+            ("检测超时，可以再扫描一次，或检查程序是否卡住。",
+             "The check timed out. Scan again, or see whether the program is stuck."),
+            ("检测没有成功，可以再扫描一次或检查程序。", "The check did not succeed. Scan again or inspect the program."),
+            ("登录状态检查失败，可以重试；这不代表需要重新登录。",
+             "Could not check whether you are signed in. Retry; this does not mean you need to sign in again."),
+            ("检测遇到未知问题，可以再扫描一次。",
+             "The check hit an unknown problem. Scan again."),
+        ]:
+            with self.subTest(zh):
+                self.assertIn(f'tr("{zh}", "{en}")', text)
+        self.assertRegex(text, r"agentStates\[agent\.state\]\s*\|\|")
+        self.assertRegex(text, r"errorHints\[code\]\s*\|\|")
+        self.assertRegex(text, r"\$\{issue \? `<p class=\"agent-tried\" role=\"status\">")
+
+    def test_connect_page_guides_install_only_for_missing_and_orders_new_states(self):
+        text = (WEB / "connect.js").read_text("utf-8")
+        install = re.findall(r'agent\.state === "missing" \? official\([^\n]+', text)
+        sign_in = re.findall(r'agent\.state === "login" \? official\([^\n]+', text)
+        self.assertEqual(len(install), 1, text)
+        self.assertEqual(len(sign_in), 1, text)
+        self.assertNotIn('agent.state === "error" ? official', text)
+        self.assertRegex(text, r"stateOrder\s*=\s*\{[^}]*error:\s*4[^}]*\}")
+        self.assertRegex(text, r"stateOrder\[agent\.state\]\s*\?\?\s*6")
+
     def test_every_call_of_the_page_has_a_route(self):
         routes = [(verb, re.compile(pattern)) for module in server.MODULES for verb, pattern, _ in module.ROUTES]
         for verb, path in [

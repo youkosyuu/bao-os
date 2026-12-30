@@ -3,7 +3,20 @@
 const agentStates = {
   unchecked: [tr("还没检查", "Not checked"), ""], missing: [tr("没装", "Not installed"), ""],
   login: [tr("要登录", "Sign in first"), "owner"], ready: [tr("可以用", "Ready"), "done"],
+  error: [tr("检测失败", "Check failed"), "danger"],
 };
+const unknownState = () => [tr("状态未知", "Unknown state"), ""];
+const stateInfo = agent => agentStates[agent.state] || unknownState();
+const errorHints = {
+  CLI_NOT_FOUND: tr("没找到这个程序，可以安装或检查路径。", "Program not found. Install it or check the path."),
+  CLI_PERMISSION_DENIED: tr("没有权限启动这个程序，请检查权限。", "No permission to start this program. Check its permissions."),
+  CLI_LAUNCH_FAILED: tr("程序启动失败，请检查安装是否完整。", "The program could not start. Check that it is installed correctly."),
+  DETECT_TIMEOUT: tr("检测超时，可以再扫描一次，或检查程序是否卡住。", "The check timed out. Scan again, or see whether the program is stuck."),
+  DETECT_FAILED: tr("检测没有成功，可以再扫描一次或检查程序。", "The check did not succeed. Scan again or inspect the program."),
+  AUTH_CHECK_FAILED: tr("登录状态检查失败，可以重试；这不代表需要重新登录。", "Could not check whether you are signed in. Retry; this does not mean you need to sign in again."),
+};
+const errorHint = code => errorHints[code] || (code ? tr("检测遇到未知问题，可以再扫描一次。", "The check hit an unknown problem. Scan again.") : "");
+const stateOrder = { ready: 1, login: 2, unchecked: 3, error: 4, missing: 5 };
 const abilities = { chat: tr("聊天", "Chat"), edit_files: tr("改文件", "Files"), web: tr("上网", "Web"), draw: tr("画图", "Pictures") };
 const commandLine = argv => !argv ? tr("没找到这个程序", "Program not found") : argv.map(part => /^[\w@%+=:,./-]+$/.test(part) ? part : `'${part.replaceAll("'", `'\\''`)}'`).join(" ");
 const official = (label, url) => url ? `<a class="btn sm" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${label}</a>` : "";
@@ -11,7 +24,8 @@ const tried = {};
 
 function agentRow(agent) {
   // "In use" only when it can really be picked; an enabled tool that is not ready still shows what it lacks.
-  const [label, tone] = inUse(agent) ? [tr("已启用", "In use"), "done"] : agentStates[agent.state];
+  const [label, tone] = inUse(agent) ? [tr("已启用", "In use"), "done"] : stateInfo(agent);
+  const issue = errorHint(agent.error_code);
   const metric = quotaMetric(agent);
   const note = [Object.entries(agent.capabilities).filter(([, on]) => on).map(([key]) => abilities[key]).join("、"),
     metric.value === null ? "" : `${tr("剩", "left")} ${metric.text}`,
@@ -20,6 +34,7 @@ function agentRow(agent) {
   return `<div class="record-row rt-topic-row agent-row" data-agent="${esc(agent.id)}">${avatar(agent.id)}<div class="rt-topic-main">
     <span class="rt-topic-line"><strong>${esc(demoNames[agent.id] || agent.name)}</strong><span class="rt-topic-status" data-tone="${tone}">${label}</span></span>
     <span class="rt-topic-note">${esc(note)}</span>
+    ${issue ? `<p class="agent-tried" role="status">${esc(issue)}</p>` : ""}
     ${tried[agent.id] ? `<p class="agent-tried" role="status">${esc(tried[agent.id])}</p>` : ""}
     <details><summary>${tr("命令和说明", "Command and links")}</summary>${commandBlock(agent)}
       <div class="plan-controls">${official(tr("安装说明", "How to install"), agent.install_url)}${official(tr("登录说明", "How to sign in"), agent.login_url)}
@@ -117,7 +132,7 @@ async function scan() {
 }
 
 async function agentsPage() {
-  const order = agent => inUse(agent) ? 0 : { ready: 1, login: 2, unchecked: 3, missing: 4 }[agent.state];
+  const order = agent => inUse(agent) ? 0 : (stateOrder[agent.state] ?? 6);
   const rows = [...state.agents].sort((a, b) => isDemo(a.id) - isDemo(b.id) || order(a) - order(b));
   const top = root.querySelector(".scroll-view")?.scrollTop || 0;
   root.innerHTML = `<div class="scroll-view"><div class="container-narrow rt-page">

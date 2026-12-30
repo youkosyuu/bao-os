@@ -283,6 +283,7 @@ body:has(.voice-notice[data-on="yes"]:not([data-words="yes"])) .topbar { padding
 .rt-topic-status[data-tone="busy"], .rt-topic-status[data-tone="owner"] { color: var(--accent); background: var(--accent-soft); }
 .rt-topic-status[data-tone="owner"] { font-weight: 620; }
 .rt-topic-status[data-tone="done"] { color: var(--ok); background: var(--ok-soft); }
+.rt-topic-status[data-tone="danger"] { color: var(--danger); background: var(--danger-soft); }
 .rt-topic-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--ink-secondary); }
 .rt-older > summary { padding: 8px; cursor: pointer; font-size: 13px; color: var(--ink-secondary); }
 .rt-progress { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; padding: 0; }
