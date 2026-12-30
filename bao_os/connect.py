@@ -171,7 +171,9 @@ def agent(app, key):
     adapter = app.adapters[key]
     with closing(app.store.connect()) as db:
         row = db.execute("SELECT * FROM agent_state WHERE agent_id=?", (key,)).fetchone()
-    mode = row["settings_mode"] if row and key == SETTINGS_AGENT and row["settings_mode"] in SETTINGS_MODES else "isolated"
+    mode = (row["settings_mode"]
+            if row and key == SETTINGS_AGENT and row["settings_mode"] in SETTINGS_MODES
+            else "isolated")
     effective = adapter_for_mode(key, adapter, mode)
     command, edit_command = _commands_for(app, key, effective)
     approved = bool(command and ("run_edit" not in adapter or edit_command)
@@ -437,13 +439,12 @@ def scan(app, match, body):
         with app.connect_lock:
             entries = []
             for key, adapter in app.adapters.items():
-                mode = settings_mode(app, key)
-                effective = adapter_for_mode(key, adapter, mode)
-                entries.append((key, adapter, effective, mode, _snapshot(app, key, adapter)))
+                effective = adapter_for_mode(key, adapter, settings_mode(app, key))
+                entries.append((key, adapter, effective, _snapshot(app, key, adapter)))
         with ThreadPoolExecutor(max_workers=max(1, len(entries))) as pool:
             results = list(pool.map(lambda entry: probe(app, entry[0], entry[2], PROBE_SECONDS), entries))
         with app.connect_lock, closing(app.store.connect()) as db, db:
-            for (key, adapter, effective, mode, snapshot), result in zip(entries, results):
+            for (key, adapter, effective, snapshot), result in zip(entries, results):
                 if app.adapters.get(key) is not adapter:
                     continue
                 if snapshot[0] != _generation(app, key):
