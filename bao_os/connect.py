@@ -552,6 +552,9 @@ def run_connection(app, key, adapter, *, prompt, cwd, timeout, cancel, edit=Fals
     env = local_environment(app, key)
     with app.connect_lock:
         current = app.adapters.get(key) is adapter
+        if key == SETTINGS_AGENT and not current and command is None:
+            return dict(status="unavailable", answer=None, stdout="", stderr="",
+                        returncode=None, error="请先确认当前完整命令")
         snapshot = _snapshot(app, key, adapter) if current else None
         mode = settings_mode(app, key) if current else None
         effective = adapter_for_mode(key, adapter, mode)
@@ -596,6 +599,8 @@ def try_agent(app, match, body):
     if result["status"] == "ok" and not ok:
         result = {**result, "status": "error", "answer": None, "error": "没有收到有效答复"}
     with app.connect_lock, closing(app.store.connect()) as db, db:
+        if key == SETTINGS_AGENT and app.adapters.get(key) is not adapter:
+            return 409, {"error": "请先确认当前完整命令"}
         if ok and _still_current(app, key, adapter, snapshot) \
                 and command == connection_commands(app, key, adapter)[0]:
             db.execute(
@@ -660,6 +665,8 @@ def settings(app, match, body):
                            error_code=NULL, blocking_code=NULL""",
                         (key, requested),
                     )
+                # Invalidate callers holding the previous approval, even after switching back.
+                app.adapters[key] = dict(app.adapters[key])
                 _bump_generation(app, key)
         return 200, agent(app, key)
 

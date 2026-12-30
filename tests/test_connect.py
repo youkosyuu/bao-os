@@ -1395,6 +1395,34 @@ class ConnectTests(unittest.TestCase):
                                        dict(settings_mode="user"))
         self.assertEqual((status, changed["settings_mode"]), (200, "user"))
 
+    def test_claude_switch_before_launch_cannot_redirect_trial_or_chat(self):
+        self.claude_stub("isolated-ok")
+        base = "/api/agents/claude-code"
+        mkdir = Path.mkdir
+
+        def switch_before_launch(path, *args, **kwargs):
+            if path == self.app.data_dir / "chat":
+                self.call("POST", base + "/settings", {"settings_mode": "user"})
+            return mkdir(path, *args, **kwargs)
+
+        for operation in ("trial", "chat"):
+            with self.subTest(operation):
+                _, agent = self.call("POST", base + "/settings", {"settings_mode": "isolated"})
+                request = {"command": agent["command"]}
+                if operation == "chat":
+                    self.assertEqual(self.call("POST", base + "/try", request)[1]["status"], "ok")
+                    self.assertEqual(self.call("POST", base + "/enable", dict(
+                        request, enabled=True, edit_command=agent["edit_command"]))[0], 200)
+                with patch.object(Path, "mkdir", switch_before_launch):
+                    if operation == "trial":
+                        status, response = self.call("POST", base + "/try", request)
+                        self.assertEqual(status, 409)
+                        self.assertNotIn("answer", response)
+                    else:
+                        result = self.app.ask("claude-code", "hello")
+                        self.assertEqual(result["status"], "unavailable")
+                        self.assertIsNone(result["answer"])
+
     def test_late_results_from_previous_settings_mode_are_discarded(self):
         base = "/api/agents"
         self.claude_stub("isolated-ok")
@@ -1441,10 +1469,8 @@ class ConnectTests(unittest.TestCase):
             return {"status": "ok", "answer": "late reply", "stdout": "late reply", "stderr": "",
                     "returncode": 0, "error": None, "launch_error": None, "error_code": None}
 
-        errors = []
-        with patch.object(connect, "run_agent", side_effect=blocking_run):
-            thread = threading.Thread(target=lambda: self._try_catching("claude-code", user_command, errors))
-            thread.start()
+        with patch.object(connect, "run_agent", side_effect=blocking_run), ThreadPoolExecutor(1) as pool:
+            trial = pool.submit(self.call, "POST", base + "/claude-code/try", dict(command=user_command))
             try:
                 self.assertTrue(started2.wait(5), "old trial did not start")
                 status, back = self.call("POST", base + "/claude-code/settings",
@@ -1452,9 +1478,9 @@ class ConnectTests(unittest.TestCase):
                 self.assertEqual((status, back["settings_mode"], back["state"]), (200, "isolated", "unchecked"))
             finally:
                 release2.set()
-                thread.join(5)
-            self.assertFalse(thread.is_alive())
-        self.assertEqual(errors, [])
+            status, response = trial.result(timeout=5)
+            self.assertEqual(status, 409)
+            self.assertNotIn("answer", response)
         item = {i["id"]: i for i in self.call("GET", base)[1]["agents"]}["claude-code"]
         self.assertEqual((item["settings_mode"], item["state"], item["enabled"], item["approved"]),
                          ("isolated", "unchecked", False, False))
