@@ -1,6 +1,6 @@
 # 内置 CLI 接入核对
 
-查阅日期为 2026-12-29；Claude Code 配置来源于 2026-12-30 复核。各接入文件记录了命令参考、安装和登录说明的网址。2026-12-29 已用真实工具试问 Claude Code、Codex CLI 和 Antigravity，记录见 [本机试问记录](local-cli-smoke.md)；其余五款未实测。自动测试使用本地演示程序。
+查阅日期为 2026-12-29；Claude Code 配置来源于 2026-12-30 复核。各接入文件记录了命令参考、安装和登录说明的网址。2026-12-29 已用真实工具试问 Claude Code、Codex CLI 和 Antigravity；2026-12-30 在 Windows 对 Claude Code（仅用户配置）、Codex CLI、OpenCode 各完成一次最小化真实问候，记录见 [本机试问记录](local-cli-smoke.md)；其余未实测项保持原样。自动测试使用本地演示程序。
 
 | 接入 | 命令核对 | 当前执行条件 |
 | --- | --- | --- |
