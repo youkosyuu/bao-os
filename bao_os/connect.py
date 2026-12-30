@@ -188,7 +188,7 @@ def record_auth_failure(app, key, adapter, result):
             """INSERT INTO agent_state (agent_id, state, error_code, blocking_code)
                VALUES (?, 'login', 'AUTH_REQUIRED', 'AUTH_REQUIRED')
                ON CONFLICT(agent_id) DO UPDATE SET state='login', error_code='AUTH_REQUIRED',
-               blocking_code='AUTH_REQUIRED'""",
+               blocking_code='AUTH_REQUIRED', tried_ok=0, tried_command=NULL""",
             (key,),
         )
     return True
@@ -202,6 +202,7 @@ def local_environment(app, key):
 
 def probe(app, agent_id, adapter, timeout):
     login = usage = None
+    login_auth_failed = False
     if agent_id in app.builtins:
         options = dict(timeout=timeout, cwd=app.root, cancel=app.stopping,
                        env=local_environment(app, agent_id))
@@ -209,6 +210,7 @@ def probe(app, agent_id, adapter, timeout):
         if detect["status"] == "ok":
             if adapter["login_check"] != ["@python", "-m", "bao_os.demo", "login_unknown"]:
                 login = run_agent(adapter, "login_check", **options)
+                login_auth_failed = explicit_auth_failure(login)
                 login.update(stdout="", stderr="")
             if login and login["status"] == "ok" and "quota" in adapter:
                 usage = run_agent(adapter, "quota", **options)
@@ -218,13 +220,15 @@ def probe(app, agent_id, adapter, timeout):
                       stderr="", returncode=None, error=None,
                       launch_error=None if found else "not_found")
     return dict(agent_id=agent_id, checked_at=datetime.now(timezone.utc).isoformat(),
-                detect=detect, login_check=login, quota=usage)
+                detect=detect, login_check=login, quota=usage, auth_failed=login_auth_failed)
 
 
 def get_status(app, agent_id, *, timeout=PROBE_SECONDS):
     with app.connect_lock:
         adapter = app.adapters[agent_id]
-    return probe(app, agent_id, adapter, timeout)
+    result = probe(app, agent_id, adapter, timeout)
+    result.pop("auth_failed", None)
+    return result
 
 
 def listing(app, match, body):
@@ -246,7 +250,8 @@ def scan(app, match, body):
                     app.quota_cache[key] = time.monotonic(), result["quota"]
                 command, edit_command = connection_commands(app, key, adapter)
                 previous = db.execute(
-                    "SELECT state, tried_ok, tried_command, approved_command FROM agent_state WHERE agent_id=?",
+                    """SELECT state, tried_ok, tried_command, approved_command, blocking_code
+                       FROM agent_state WHERE agent_id=?""",
                     (key,),
                 ).fetchone()
                 invalidated = False
@@ -259,7 +264,10 @@ def scan(app, match, body):
                             and previous["tried_command"] != json.dumps(command)):
                         db.execute("UPDATE agent_state SET tried_ok=0, tried_command=NULL WHERE agent_id=?", (key,))
                         invalidated = True
+                if invalidated:
+                    db.execute("UPDATE agent_state SET blocking_code=NULL WHERE agent_id=?", (key,))
                 previous_state = previous["state"] if previous and not invalidated else "unchecked"
+                previous_blocking = previous["blocking_code"] if previous and not invalidated else None
                 state, error_code = "missing", None
                 if result["detect"]["status"] == "ok":
                     login = result["login_check"]
@@ -267,6 +275,8 @@ def scan(app, match, body):
                         tried = bool(previous and previous["tried_ok"] and command
                                      and previous["tried_command"] == json.dumps(command))
                         state, error_code = ("ready", None) if tried else ("unverified", None)
+                    elif result.get("auth_failed"):
+                        state, error_code = "login", "AUTH_REQUIRED"
                     elif login is not None and login["status"] != "ok":
                         state, error_code = "error", "AUTH_CHECK_FAILED"
                     else:
@@ -286,6 +296,8 @@ def scan(app, match, body):
                     state, error_code = "error", "DETECT_FAILED"
                 if error_code in TRANSIENT_ERRORS and previous_state in RELIABLE_STATES:
                     state = previous_state
+                if previous_blocking == "AUTH_REQUIRED":
+                    state, error_code = "login", "AUTH_REQUIRED"
                 db.execute(
                     """INSERT INTO agent_state (agent_id, state, checked_at, error_code) VALUES (?, ?, ?, ?)
                        ON CONFLICT(agent_id) DO UPDATE SET state=excluded.state,
@@ -342,7 +354,8 @@ def try_agent(app, match, body):
                 """INSERT INTO agent_state (agent_id, tried_ok, state, tried_command)
                    VALUES (?, 1, 'ready', ?)
                    ON CONFLICT(agent_id) DO UPDATE SET tried_ok=1, state='ready',
-                   tried_command=excluded.tried_command""", (key, json.dumps(command)))
+                   tried_command=excluded.tried_command, error_code=NULL, blocking_code=NULL""",
+                (key, json.dumps(command)))
     return 200, {field: result[field] for field in ("status", "answer", "stdout", "stderr", "error")} | {
         "seconds": time.monotonic() - start}
 

@@ -402,6 +402,121 @@ class ConnectTests(unittest.TestCase):
                          ("login", "AUTH_REQUIRED", True, True))
         self.assertNotIn("auth_tool", connect.enabled(self.app))
 
+    def test_successful_probes_do_not_clear_a_known_run_failure(self):
+        base = "/api/agents"
+        adapter = dict(self.adapter, name="Probe Auth",
+                       detect=["@python", "-c", "pass"], login_check=["@python", "-c", "pass"],
+                       run=["@python", "-c",
+                            "import sys; sys.stderr.write('Not logged in · Please run /login\\n'); sys.exit(1)"])
+        self.app.adapters["probe_auth"] = adapter
+        self.app.builtins = self.app.builtins | {"probe_auth"}
+        self.call("POST", base + "/scan", {})
+        command = adapter["run"]
+        self.assertTrue(self.call("POST", base + "/probe_auth/enable",
+                                  dict(enabled=True, command=command))[1]["enabled"])
+        self.call("POST", base + "/probe_auth/try", dict(command=command))
+        for _ in range(2):
+            self.assertEqual(self.call("POST", base + "/scan", {})[0], 200)
+            item = {i["id"]: i for i in self.call("GET", base)[1]["agents"]}["probe_auth"]
+            self.assertEqual((item["state"], item["error_code"], item["enabled"], item["approved"]),
+                             ("login", "AUTH_REQUIRED", True, True))
+        self.assertNotIn("probe_auth", connect.enabled(self.app))
+
+    def test_scan_reports_explicit_auth_failure_from_login_check(self):
+        base = "/api/agents"
+        adapter = dict(self.adapter, name="Structured Auth",
+                       detect=["@python", "-c", "pass"],
+                       login_check=["@python", "-c",
+                                    "import json, sys; print(json.dumps({'loggedIn': False, 'authMethod': 'none'})); sys.exit(1)"],
+                       run=["@python", "-c", "print('hi')"])
+        self.app.adapters["structured_auth"] = adapter
+        self.app.builtins = self.app.builtins | {"structured_auth"}
+        code, listing = self.call("POST", base + "/scan", {})
+        self.assertEqual(code, 200)
+        item = {i["id"]: i for i in listing["agents"]}["structured_auth"]
+        self.assertEqual((item["state"], item["error_code"]), ("login", "AUTH_REQUIRED"))
+        self.assertNotIn("structured_auth", connect.enabled(self.app))
+
+    def test_known_auth_failure_persists_across_restart_and_recovers_only_by_trial(self):
+        base = "/api/agents"
+        mode = self.db.parent / "mode.txt"
+        mode.write_text("ok", encoding="utf-8")
+        script = self.db.parent / "auth_tool.py"
+        script.write_text(
+            "import pathlib, sys\n"
+            f"mode = pathlib.Path({str(mode)!r}).read_text().strip()\n"
+            "if mode == 'fail':\n"
+            "    sys.stderr.write('Not logged in · Please run /login\\n')\n"
+            "    sys.exit(1)\n"
+            "print('still here')\n",
+            encoding="utf-8",
+        )
+        config = dict(self.adapter, name="Auth Script", run=["@python", str(script)])
+        status, imported = self.call("POST", base, dict(id="auth_tool", adapter=config))
+        self.assertEqual(status, 201)
+        command = imported["command"]
+        self.call("POST", base + "/scan", {})
+        status, result = self.call("POST", base + "/auth_tool/try", dict(command=command))
+        self.assertEqual((status, result["status"], result["answer"].strip()), (200, "ok", "still here"))
+        self.assertTrue(self.call("POST", base + "/auth_tool/enable",
+                                  dict(enabled=True, command=command))[1]["enabled"])
+
+        def route(app, method, path, body=None):
+            for verb, pattern, handler in connect.ROUTES:
+                match = re.fullmatch(pattern, path)
+                if method == verb and match:
+                    return handler(app, match, body)
+            self.fail(path)
+
+        def auth_item(app):
+            return {i["id"]: i for i in route(app, "GET", base)[1]["agents"]}["auth_tool"]
+
+        mode.write_text("fail", encoding="utf-8")
+        self.call("POST", base + "/auth_tool/try", dict(command=command))
+        for app in (self.app,):
+            item = auth_item(app)
+            self.assertEqual((item["state"], item["error_code"], item["enabled"], item["approved"]),
+                             ("login", "AUTH_REQUIRED", True, True))
+        self.call("POST", base + "/scan", {})
+        item = auth_item(self.app)
+        self.assertEqual((item["state"], item["error_code"], item["enabled"]),
+                         ("login", "AUTH_REQUIRED", True))
+
+        restarted = Application(ROOT, self.db)
+        self.addCleanup(restarted.close)
+        item = auth_item(restarted)
+        self.assertEqual((item["state"], item["error_code"], item["enabled"], item["approved"]),
+                         ("login", "AUTH_REQUIRED", True, True))
+        route(restarted, "POST", base + "/scan", {})
+        item = auth_item(restarted)
+        self.assertEqual((item["state"], item["error_code"], item["enabled"]),
+                         ("login", "AUTH_REQUIRED", True))
+        self.assertEqual(route(restarted, "POST", base + "/auth_tool/try", dict(command=["wrong"]))[0], 409)
+        item = auth_item(restarted)
+        self.assertEqual((item["state"], item["error_code"]), ("login", "AUTH_REQUIRED"))
+
+        mode.write_text("ok", encoding="utf-8")
+        status, result = route(restarted, "POST", base + "/auth_tool/try", dict(command=command))
+        self.assertEqual((status, result["status"]), (200, "ok"))
+        item = auth_item(restarted)
+        self.assertEqual((item["state"], item["error_code"], item["enabled"], item["approved"]),
+                         ("ready", None, True, True))
+        route(restarted, "POST", base + "/scan", {})
+        item = auth_item(restarted)
+        self.assertEqual((item["state"], item["error_code"], item["enabled"]), ("ready", None, True))
+
+        mode.write_text("fail", encoding="utf-8")
+        route(restarted, "POST", base + "/auth_tool/try", dict(command=command))
+        status, off = route(restarted, "POST", base + "/auth_tool/enable",
+                            dict(enabled=False, command=command))
+        self.assertEqual((status, off["enabled"], off["approved"]), (200, False, False))
+        mode.write_text("ok", encoding="utf-8")
+        status, result = route(restarted, "POST", base + "/auth_tool/try", dict(command=command))
+        self.assertEqual((status, result["status"]), (200, "ok"))
+        item = auth_item(restarted)
+        self.assertEqual((item["state"], item["error_code"], item["enabled"], item["approved"]),
+                         ("ready", None, False, False))
+
     def test_scan_keeps_commands_from_imports_inert(self):
         base = "/api/agents"
         self.call("POST", base, dict(id="custom", adapter=self.adapter))
