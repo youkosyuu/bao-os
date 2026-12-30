@@ -171,15 +171,26 @@ def scan(app, match, body):
                     continue
                 if result["quota"] is not None:
                     app.quota_cache[key] = time.monotonic(), result["quota"]
+                command, edit_command = connection_commands(app, key, adapter)
                 previous = db.execute(
-                    "SELECT state, tried_ok, tried_command FROM agent_state WHERE agent_id=?", (key,)
+                    "SELECT state, tried_ok, tried_command, approved_command FROM agent_state WHERE agent_id=?",
+                    (key,),
                 ).fetchone()
-                previous_state = previous["state"] if previous else "unchecked"
+                invalidated = False
+                if previous:
+                    if (previous["approved_command"] is not None
+                            and previous["approved_command"] != command_approval(command, edit_command)):
+                        db.execute("UPDATE agent_state SET approved_command=NULL WHERE agent_id=?", (key,))
+                        invalidated = True
+                    if (previous["tried_command"] is not None
+                            and previous["tried_command"] != json.dumps(command)):
+                        db.execute("UPDATE agent_state SET tried_ok=0, tried_command=NULL WHERE agent_id=?", (key,))
+                        invalidated = True
+                previous_state = previous["state"] if previous and not invalidated else "unchecked"
                 state, error_code = "missing", None
                 if result["detect"]["status"] == "ok":
                     login = result["login_check"]
                     if key not in app.builtins:
-                        command = connection_commands(app, key, adapter)[0]
                         tried = bool(previous and previous["tried_ok"] and command
                                      and previous["tried_command"] == json.dumps(command))
                         state, error_code = ("ready", None) if tried else ("unverified", None)
@@ -187,7 +198,8 @@ def scan(app, match, body):
                         state, error_code = "error", "AUTH_CHECK_FAILED"
                     else:
                         tried = (login is None and previous
-                                 and previous["tried_command"] == json.dumps(connection_commands(app, key, adapter)[0]))
+                                 and previous["tried_ok"] and command
+                                 and previous["tried_command"] == json.dumps(command))
                         state = "ready" if (login or {}).get("status") == "ok" or tried else "login"
                 elif result["detect"].get("launch_error") == "not_found":
                     state, error_code = "missing", "CLI_NOT_FOUND"

@@ -337,6 +337,47 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual((agents["custom"]["state"], agents["custom"]["error_code"],
                           agents["custom"]["enabled"]), ("ready", None, True))
 
+    def test_resolved_path_change_invalidates_old_approval_and_allows_retry(self):
+        base = "/api/agents"
+        item = base + "/custom"
+        end, first_text, second_text = ((".cmd", "@<nul set /p =first reply\n@exit /b 0\n",
+                                         "@<nul set /p =second reply\n@exit /b 0\n")
+                                        if os.name == "nt" else
+                                        ("", "#!/bin/sh\nprintf 'first reply'\n", "#!/bin/sh\nprintf 'second reply'\n"))
+        script = self.db.parent / f"first{end}"
+        replacement = self.db.parent / f"second{end}"
+        script.write_text(first_text, encoding="utf-8")
+        replacement.write_text(second_text, encoding="utf-8")
+        for executable in (script, replacement):
+            executable.chmod(0o700)
+        config = dict(self.adapter, name="Custom script", run=["missing-bao-test-command"],
+                      locations=[str(script)])
+        status, imported = self.call("POST", base, dict(id="custom", adapter=config))
+        self.assertEqual(status, 201)
+        old_command = imported["command"]
+        new_command = [str(replacement)]
+        self.assertEqual(self.call("POST", item + "/try", dict(command=old_command))[1]["answer"], "first reply")
+        self.assertTrue(self.call("POST", item + "/enable", dict(enabled=True, command=old_command))[1]["enabled"])
+
+        self.app.adapters["custom"]["locations"] = [str(replacement)]
+        custom = {i["id"]: i for i in self.call("POST", base + "/scan", {})[1]["agents"]}["custom"]
+        self.assertEqual((custom["state"], custom["approved"], custom["enabled"]), ("unverified", False, False))
+        self.assertEqual(custom["command"], new_command)
+        self.assertEqual(self.call("POST", item + "/enable", dict(enabled=True, command=old_command))[0], 409)
+        self.assertEqual(self.call("POST", item + "/enable", dict(enabled=True, command=new_command))[0], 409)
+
+        self.app.adapters["custom"]["locations"] = [str(script)]
+        custom = {i["id"]: i for i in self.call("POST", base + "/scan", {})[1]["agents"]}["custom"]
+        self.assertEqual((custom["state"], custom["approved"], custom["enabled"]), ("unverified", False, False))
+
+        self.app.adapters["custom"]["locations"] = [str(replacement)]
+        self.call("POST", base + "/scan", {})
+        self.assertEqual(self.call("POST", item + "/try", dict(command=new_command))[1]["answer"], "second reply")
+        self.assertTrue(self.call("POST", item + "/enable", dict(enabled=True, command=new_command))[1]["enabled"])
+        custom = {i["id"]: i for i in self.call("POST", base + "/scan", {})[1]["agents"]}["custom"]
+        self.assertEqual((custom["state"], custom["error_code"], custom["approved"], custom["enabled"]),
+                         ("ready", None, True, True))
+
     def test_scan_keeps_commands_from_imports_inert(self):
         base = "/api/agents"
         self.call("POST", base, dict(id="custom", adapter=self.adapter))
