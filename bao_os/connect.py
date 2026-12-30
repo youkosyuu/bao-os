@@ -142,7 +142,8 @@ def probe(app, agent_id, adapter, timeout):
     else:
         found = resolve_executable(adapter, "run")
         detect = dict(status="ok" if found else "unavailable", answer=None, stdout="",
-                      stderr="", returncode=None, error=None)
+                      stderr="", returncode=None, error=None,
+                      launch_error=None if found else "not_found")
     return dict(agent_id=agent_id, checked_at=datetime.now(timezone.utc).isoformat(),
                 detect=detect, login_check=login, quota=usage)
 
@@ -171,13 +172,18 @@ def scan(app, match, body):
                 if result["quota"] is not None:
                     app.quota_cache[key] = time.monotonic(), result["quota"]
                 previous = db.execute(
-                    "SELECT state, tried_command FROM agent_state WHERE agent_id=?", (key,)
+                    "SELECT state, tried_ok, tried_command FROM agent_state WHERE agent_id=?", (key,)
                 ).fetchone()
                 previous_state = previous["state"] if previous else "unchecked"
                 state, error_code = "missing", None
                 if result["detect"]["status"] == "ok":
                     login = result["login_check"]
-                    if login is not None and login["status"] != "ok":
+                    if key not in app.builtins:
+                        command = connection_commands(app, key, adapter)[0]
+                        tried = bool(previous and previous["tried_ok"] and command
+                                     and previous["tried_command"] == json.dumps(command))
+                        state, error_code = ("ready", None) if tried else ("unverified", None)
+                    elif login is not None and login["status"] != "ok":
                         state, error_code = "error", "AUTH_CHECK_FAILED"
                     else:
                         tried = (login is None and previous

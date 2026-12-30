@@ -89,9 +89,11 @@ Host、Origin 或写令牌校验失败为 403。取消与自然结束可能同�
 
 接入文件另加三个可选字段：`locations`（可执行文件的常见绝对路径，`~` 可用；先找 PATH，再找 `~/.local/bin`、`/opt/homebrew/bin`、`/usr/local/bin`，最后找这里；Windows 上中间两处换成 `~/AppData/Roaming/npm`，差异都在 `bao_os/system.py`。有的工具装在桌面软件的包里，PATH 里没有，也必须找得到）；`quota_output`（对象，remaining 和 resets_at 是额度命令 JSON 输出里的字段路径，remaining 为剩余百分比）；`tested`（对象，date 和 note，没实测就不写）。
 
-一个 AI 的对象 `Agent`：id、name、builtin、capabilities、install_url、login_url、command（完整 run 命令 argv）、tested、state（`unchecked`、`missing`、`login`、`ready`、`error`）、error_code（可空字符串，取值见下）、enabled、approved、quota（`{"remaining": 数字或 null, "resets_at": 文字或 null}`）。两个演示 AI 默认启用，其他默认不启用。
+一个 AI 的对象 `Agent`：id、name、builtin、capabilities、install_url、login_url、command（完整 run 命令 argv）、tested、state（`unchecked`、`missing`、`login`、`unverified`、`ready`、`error`）、error_code（可空字符串，取值见下）、enabled、approved、quota（`{"remaining": 数字或 null, "resets_at": 文字或 null}`）。两个演示 AI 默认启用，其他默认不启用。
 
 扫描分类（POST /api/agents/scan）：只按可核对证据归类，不凭普通非零退出码猜测登录或额度。程序定位不到（启动 FileNotFoundError）为 `missing` + `CLI_NOT_FOUND`；启动 PermissionError 为 `error` + `CLI_PERMISSION_DENIED`；其余启动失败为 `error` + `CLI_LAUNCH_FAILED`；检测超时为 `DETECT_TIMEOUT`，检测非零退出或其他检测错误为 `DETECT_FAILED`；认证检查自身超时、非零退出或无法完成时为 `AUTH_CHECK_FAILED`（无显式认证缺失证据时不归为 `login`）。`CLI_*`、不认识的错误等硬失败直接记为对应状态；`DETECT_TIMEOUT`、`DETECT_FAILED`、`AUTH_CHECK_FAILED` 遇到此前已有可靠结论（`ready` 或 `login`）时保留原状态，只把本次错误码写入 `error_code` 并更新 `checked_at`。后续扫描成功会清空 `error_code`。未知错误保守归类并在界面按错误码显示脱敏提示。
+
+自定义接入（非内置）：扫描只解析 `run` 的可执行程序是否存在，不执行导入文件里的 `detect`、`login_check` 或 `run`。定位不到为 `missing` + `CLI_NOT_FOUND`；定位到但尚无匹配当前解析命令的成功试问为 `unverified` 且 `error_code` 空；已有匹配当前解析命令的成功试问（`tried_ok` 为真且 `tried_command` 等于当前解析命令 JSON）为 `ready`。试问失败或答案只有空白不写入成功凭据，因而不能授权启用。可执行路径解析结果或命令变化后，旧试问与旧授权失效，重新试问当前命令成功后可再次授权。
 
 | 方法与路径 | 输入 | 输出 |
 | --- | --- | --- |

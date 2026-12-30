@@ -283,6 +283,25 @@ class ConnectTests(unittest.TestCase):
                           restarted.store.get_run(run_id)["result"]),
                          ("ok", dict(status="ok", answer="hi")))
 
+    def test_scan_marks_untried_custom_tool_unverified_and_missing_custom_missing(self):
+        base = "/api/agents"
+        marker = self.db.parent / "custom-detected"
+        detect = ["@python", "-c", f"import pathlib; pathlib.Path(r'{marker}').write_text('ran')"]
+        config = dict(self.adapter, name="Custom probe", detect=detect, login_check=detect,
+                      run=["@python", "-c", "import sys; print(sys.stdin.read())"])
+        self.assertEqual(self.call("POST", base, dict(id="custom", adapter=config))[0], 201)
+        missing = dict(config, name="Missing custom", run=["bao-missing-custom-for-test"])
+        self.assertEqual(self.call("POST", base, dict(id="custom_missing", adapter=missing))[0], 201)
+        status, listing = self.call("POST", base + "/scan", {})
+        self.assertEqual(status, 200)
+        agents = {item["id"]: item for item in listing["agents"]}
+        self.assertEqual((agents["custom"]["state"], agents["custom"]["error_code"]), ("unverified", None))
+        self.assertEqual((agents["custom"]["approved"], agents["custom"]["enabled"]), (False, False))
+        self.assertEqual((agents["custom_missing"]["state"], agents["custom_missing"]["error_code"]),
+                         ("missing", "CLI_NOT_FOUND"))
+        self.assertFalse(marker.exists())
+        self.assertEqual((agents["echo"]["state"], agents["echo"]["error_code"]), ("ready", None))
+
     def test_scan_keeps_commands_from_imports_inert(self):
         base = "/api/agents"
         self.call("POST", base, dict(id="custom", adapter=self.adapter))
@@ -297,7 +316,7 @@ class ConnectTests(unittest.TestCase):
             code, listing = self.call("POST", base + "/scan", {})
         self.assertEqual(code, 200)
         statuses = {item["id"]: item["state"] for item in listing["agents"]}
-        self.assertEqual(statuses["custom"], "login")
+        self.assertEqual(statuses["custom"], "unverified")
         self.assertEqual(statuses["echo"], "ready")
         self.assertEqual(statuses["codex"], "ready")
         self.assertEqual(statuses["ollama"], "error")
