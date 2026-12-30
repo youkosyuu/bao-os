@@ -691,6 +691,8 @@ class ConnectTests(unittest.TestCase):
             "    sys.stderr.write('429'); sys.exit(1)\n"
             "if mode == 'rate':\n"
             "    sys.stderr.write('rate limit exceeded; retry after 30'); sys.exit(1)\n"
+            "if mode == 'resource':\n"
+            "    sys.exit('HTTP 429 RESOURCE_EXHAUSTED: Rate limit exceeded. Retry in 30 seconds')\n"
             "print('hello')\n",
             encoding="utf-8",
         )
@@ -703,7 +705,7 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual(self.call("POST", base + "/rate_tool/try", dict(command=command))[1]["status"], "ok")
         self.assertTrue(self.call("POST", base + "/rate_tool/enable",
                                   dict(enabled=True, command=command))[1]["enabled"])
-        for name, retry_after in (("only429", None), ("rate", 30)):
+        for name, retry_after in (("only429", None), ("rate", 30), ("resource", 30)):
             with self.subTest(name):
                 mode.write_text(name, encoding="utf-8")
                 status, result = self.call("POST", base + "/rate_tool/try", dict(command=command))

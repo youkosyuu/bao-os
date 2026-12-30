@@ -259,11 +259,11 @@ NETWORK_DIAGNOSTIC = re.compile(
     re.I,
 )
 QUOTA_DIAGNOSTIC = re.compile(
-    r"\b(?:quota exceeded|usage limit|resource_exhausted|insufficient quota|out of quota"
+    r"\b(?:quota exceeded|usage limit|insufficient quota|out of quota"
     r"|quota exhausted)\b",
     re.I,
 )
-QUOTA_TYPES = frozenset({"insufficient_quota", "quota_exhausted", "quota_exceeded", "resource_exhausted"})
+QUOTA_TYPES = frozenset({"insufficient_quota", "quota_exhausted", "quota_exceeded"})
 RATE_DIAGNOSTIC = re.compile(r"\b(?:rate limit(?:ed)?|rate_limit|too many requests)\b|(?:^|\D)429(?:\D|$)", re.I)
 RATE_TYPES = frozenset({"rate_limit_error", "rate_limited", "rate_limit_exceeded", "too_many_requests"})
 RETRY_AFTER = re.compile(r"\bretry[- ]after[:= ]+(\d+)\b|\bretry in (\d+)\s*(?:seconds?|s)\b", re.I)
