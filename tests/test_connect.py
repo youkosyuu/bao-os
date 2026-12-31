@@ -5,13 +5,16 @@ import sqlite3
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from bao_os import connect
-from bao_os.server import Application
+from bao_os.server import Application, Handler
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -34,6 +37,150 @@ class ConnectTests(unittest.TestCase):
                 return handler(self.app, match, body)
         self.fail(path)
 
+    def test_run_record_after_restart_keeps_answer_without_diagnostics(self):
+        diagnostic = "ticket11-synthetic-secret"
+        config = dict(self.adapter, run=[
+            "@python", "-c", f"import sys; print('final answer'); print({diagnostic!r}, file=sys.stderr)",
+        ])
+        _, imported = self.call("POST", "/api/agents", {"id": "offline", "adapter": config})
+        command = {"command": imported["command"]}
+        _, trial = self.call("POST", "/api/agents/offline/try", command)
+        self.assertEqual(trial["answer"].strip(), "final answer")
+        self.assertTrue(self.call("POST", "/api/agents/offline/enable", {**command, "enabled": True})[1]["enabled"])
+        run_id = self.app.start_run("offline", "offline question")
+
+        def record(app):
+            replies = []
+            handler = SimpleNamespace(
+                path=f"/api/runs/{run_id}", server=SimpleNamespace(app=app),
+                allowed=lambda: True, module_route=lambda method, path: False,
+                send_json=lambda status, result: replies.append((status, result)),
+            )
+            Handler.do_GET(handler)
+            status, returned = replies[0]
+            self.assertEqual(status, 200)
+            return returned
+
+        deadline = time.monotonic() + 5
+        while record(self.app)["status"] == "running":
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.02)
+        self.app.close()
+        restarted = Application(ROOT, self.db)
+        self.addCleanup(restarted.close)
+        run = record(restarted)
+        self.assertEqual(run["result"]["answer"].strip(), "final answer")
+        self.assertNotIn(diagnostic, json.dumps(run))
+        self.assertNotIn(diagnostic, json.dumps(trial))
+
+    def test_old_run_record_hides_raw_output_and_errors(self):
+        legacy = {"status": "error", "stdout": "legacy-stdout", "stderr": "legacy-stderr",
+                  "error": "legacy-error", "answer": None, "returncode": 1, "error_code": "AUTH_REQUIRED"}
+        with closing(sqlite3.connect(self.db)) as db, db:
+            cursor = db.execute("INSERT INTO runs (agent_id, prompt, status, result) VALUES (?, ?, ?, ?)",
+                                ("echo", "legacy question", "error", json.dumps(legacy)))
+            run_id = cursor.lastrowid
+        rebuilt = Application(ROOT, self.db)
+        self.addCleanup(rebuilt.close)
+        replies = []
+        Handler.do_GET(SimpleNamespace(
+            path=f"/api/runs/{run_id}", server=SimpleNamespace(app=rebuilt),
+            allowed=lambda: True, module_route=lambda method, path: False,
+            send_json=lambda status, result: replies.append((status, result)),
+        ))
+        status, payload = replies[0]
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["result"]["error_code"], "AUTH_REQUIRED")
+        self.assertNotIn("legacy-", json.dumps(payload))
+
+    def test_failed_cli_progress_cannot_block_the_connection(self):
+        mode = self.db.parent / "mode"
+        script = self.db.parent / "progress.py"
+        script.write_text(
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            f"mode = Path({str(mode)!r}).read_text()\n"
+            "if mode == 'ok':\n"
+            "    print('ready'); sys.exit(0)\n"
+            "print('Progress: checking docs for 429, Not logged in, quota exceeded', file=sys.stderr)\n"
+            "print(json.dumps({'type': 'item.completed', 'item': {'type': 'authentication_error'}}))\n"
+            "if mode == 'quota':\n"
+            "    print(json.dumps({'type': 'turn.failed', 'error': {'code': 'insufficient_quota'}}))\n"
+            "sys.exit(1)\n", encoding="utf-8")
+        base = "/api/agents"
+        path = base + "/offline"
+        config = dict(self.adapter, run=["@python", str(script)])
+        mode.write_text("ok")
+        _, imported = self.call("POST", base, {"id": "offline", "adapter": config})
+        command = {"command": imported["command"]}
+        self.assertEqual(self.call("POST", path + "/try", command)[1]["status"], "ok")
+        self.assertTrue(self.call("POST", path + "/enable", {**command, "enabled": True})[1]["enabled"])
+        mode.write_text("progress")
+        _, failed = self.call("POST", path + "/try", command)
+        self.assertEqual(failed["error_code"], "UNKNOWN_ERROR")
+        self.assertEqual(next(item for item in self.call("GET", base)[1]["agents"] if item["id"] == "offline")["state"],
+                         "ready")
+        mode.write_text("quota")
+        _, failed = self.call("POST", path + "/try", command)
+        self.assertEqual(failed["error_code"], "QUOTA_EXHAUSTED")
+        self.assertEqual(next(item for item in self.call("GET", base)[1]["agents"] if item["id"] == "offline")["state"],
+                         "error")
+
+    def test_codex_event_trial_only_returns_the_final_answer(self):
+        events = [
+            {"type": "item.completed", "item": {"type": "reasoning", "text": "synthetic-reasoning"}},
+            {"type": "item.completed", "item": {"type": "agent_message", "text": "synthetic-update"}},
+            {"type": "item.completed", "item": {"type": "command_execution", "text": "synthetic-tool"}},
+            {"type": "item.completed", "item": {"type": "agent_message", "text": "final answer"}},
+            {"type": "turn.completed", "usage": {"input_tokens": 3}},
+        ]
+        stdout = "progress line\n" + "\n".join(map(json.dumps, events))
+        config = dict(self.adapter, run=["@python", "-c", f"print({stdout!r})"], output={"mode": "codex-events"})
+        _, imported = self.call("POST", "/api/agents", {"id": "offline", "adapter": config})
+        _, trial = self.call("POST", "/api/agents/offline/try", {"command": imported["command"]})
+        self.assertEqual((trial["status"], trial["answer"]), ("ok", "final answer"))
+        self.assertNotIn("synthetic-", json.dumps(trial))
+        events.pop(-2)
+        stdout = "\n".join(map(json.dumps, events))
+        config["run"] = ["@python", "-c", f"print({stdout!r})"]
+        body = {"id": "progress_only", "adapter": config, "command": connect.command_template(config, "run")}
+        _, trial = self.call("POST", "/api/agents/try-draft", body)
+        self.assertEqual((trial["status"], trial["error_code"]), ("error", "EMPTY_RESPONSE"))
+        self.assertNotIn("synthetic-", json.dumps(trial))
+
+    def test_draft_trial_selects_claude_and_opencode_final_text(self):
+        opencode = [
+            {"type": "reasoning", "part": {"type": "reasoning", "text": "synthetic-reasoning"}},
+            {"type": "text", "part": {"type": "text", "messageID": "old", "id": "a", "text": "synthetic-update"}},
+            {"type": "tool_use", "part": {"type": "tool", "text": "synthetic-tool"}},
+            {"type": "text", "part": {"type": "text", "messageID": "new", "id": "b", "text": "final"}},
+            {"type": "text", "part": {"type": "text", "messageID": "new", "id": "c", "text": "answer"}},
+        ]
+        claude = {"type": "result", "is_error": False, "subtype": "success",
+                  "result": "final\nanswer", "extra": "synthetic-event"}
+        for mode, stdout in (("claude-result", json.dumps(claude)),
+                             ("opencode-events", "\n".join(map(json.dumps, opencode)))):
+            with self.subTest(mode=mode):
+                config = dict(self.adapter, run=["@python", "-c", f"print({stdout!r})"], output={"mode": mode})
+                body = {"id": "offline", "adapter": config, "command": connect.command_template(config, "run")}
+                _, trial = self.call("POST", "/api/agents/try-draft", body)
+                self.assertEqual((trial["status"], trial["answer"]), ("ok", "final\nanswer"))
+                self.assertNotIn("synthetic-", json.dumps(trial))
+        claude.update(is_error=True, subtype="error_during_execution", result="Not logged in · Please run /login")
+        stdout = json.dumps(claude)
+        config = dict(self.adapter, run=["@python", "-c", f"print({stdout!r})"], output={"mode": "claude-result"})
+        body = {"id": "offline", "adapter": config, "command": connect.command_template(config, "run")}
+        _, trial = self.call("POST", "/api/agents/try-draft", body)
+        self.assertEqual((trial["status"], trial["error_code"]), ("error", "AUTH_REQUIRED"))
+        self.assertNotIn("Not logged in", json.dumps(trial))
+        unfinished = [opencode[1], {"type": "step_finish", "part": {"reason": "tool-calls"}}]
+        stdout = "\n".join(map(json.dumps, unfinished))
+        config = dict(self.adapter, run=["@python", "-c", f"print({stdout!r})"], output={"mode": "opencode-events"})
+        body = {"id": "offline", "adapter": config, "command": connect.command_template(config, "run")}
+        _, trial = self.call("POST", "/api/agents/try-draft", body)
+        self.assertEqual((trial["status"], trial["error_code"]), ("error", "EMPTY_RESPONSE"))
+        self.assertNotIn("synthetic-", json.dumps(trial))
+
     def test_unknown_login_requires_matching_trial(self):
         base = "/api/agents"
         path = base + "/opencode"
@@ -41,6 +188,7 @@ class ConnectTests(unittest.TestCase):
         self.app.adapters = {"opencode": adapter}
         adapter["detect"] = ["@python", "-c", "print('version')"]
         adapter["run"] = ["@python", "-c", "print('ok')", "{prompt}"]
+        adapter["output"] = {"mode": "text"}
 
         def scan():
             return self.call("POST", base + "/scan", {})[1]["agents"][0]

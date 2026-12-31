@@ -2,6 +2,8 @@ import json
 import sqlite3
 from contextlib import closing
 
+from .results import public_result
+
 
 class Store:
     def __init__(self, path, schemas=()):
@@ -38,7 +40,7 @@ class Store:
             db.execute(
                 """UPDATE runs SET status = ?, result = ?, finished_at = CURRENT_TIMESTAMP
                    WHERE id = ? AND status = 'running'""",
-                (result["status"], json.dumps(result, ensure_ascii=False), run_id),
+                (result["status"], json.dumps(public_result(result), ensure_ascii=False), run_id),
             )
 
     def get_run(self, run_id):
@@ -48,5 +50,5 @@ class Store:
             return None
         record = dict(row)
         if record["result"] is not None:
-            record["result"] = json.loads(record["result"])
+            record["result"] = public_result(json.loads(record["result"]))
         return record

@@ -12,6 +12,8 @@ from datetime import datetime, timezone
 
 from . import system
 from .adapters import load_adapters, validate_adapter
+from .cli_output import json_objects
+from .results import public_result
 from .runner import command_template, resolve_executable, run_agent
 
 SCHEMA = """
@@ -162,54 +164,25 @@ AUTH_ERROR_CODES = frozenset({
     "unauthenticated", "unauthorized", "invalid_api_key",
 })
 AUTH_DIAGNOSTIC = re.compile(
-    r"\bnot logged in\b|\bauthentication required\b|\bauthentication failed\b"
-    r"|\bplease run /login\b|\bplease log in\b",
+    r"(?:not logged in(?:\s*·\s*please run /login)?|authentication required|authentication failed"
+    r"|please run /login|please log in)[.!]?",
     re.I,
 )
 
 
-def _json_objects(text):
-    text = (text or "").strip()
-    if not text:
-        return
-    for candidate in [text] + text.splitlines():
-        try:
-            value = json.loads(candidate)
-        except (TypeError, ValueError):
-            continue
-        if isinstance(value, dict):
-            yield value
-
-
-def _structured_auth_failure(value):
-    if isinstance(value, dict):
-        if value.get("loggedIn") is False or value.get("authenticated") is False:
-            return True
-        for key in ("type", "code"):
-            if isinstance(value.get(key), str) and value[key].lower() in AUTH_ERROR_CODES:
-                return True
-        error = value.get("error")
-        if isinstance(error, str) and error.lower() in AUTH_ERROR_CODES:
-            return True
-        return any(_structured_auth_failure(item) for item in value.values() if isinstance(item, (dict, list)))
-    if isinstance(value, list):
-        return any(_structured_auth_failure(item) for item in value)
-    return False
-
-
-def explicit_auth_failure(result):
+def explicit_auth_failure(result, *, login=False):
     """Only a failed command with structured or verified diagnostic evidence counts."""
     if not result or result.get("status") != "error":
         return False
-    fields = [str(result.get(field) or "") for field in ("stdout", "stderr", "error")]
-    for text in fields:
-        if any(_structured_auth_failure(obj) for obj in _json_objects(text)):
-            return True
-    return bool(AUTH_DIAGNOSTIC.search("\n".join(fields)))
+    if login and any(obj.get("loggedIn") is False or obj.get("authenticated") is False
+                     for obj in json_objects(result.get("stdout"))):
+        return True
+    messages, codes, _ = _result_evidence(result)
+    return bool(codes & AUTH_ERROR_CODES) or any(AUTH_DIAGNOSTIC.fullmatch(text) for text in messages)
 
 
 def record_auth_failure(app, key, adapter, result, snapshot=None):
-    if not explicit_auth_failure(result) or app.adapters.get(key) is not adapter:
+    if result.get("error_code") != "AUTH_REQUIRED" or app.adapters.get(key) is not adapter:
         return False
     with app.connect_lock, closing(app.store.connect()) as db, db:
         if not _still_current(app, key, adapter, snapshot):
@@ -255,58 +228,77 @@ def local_environment(app, key):
 
 
 NETWORK_DIAGNOSTIC = re.compile(
-    r"\b(?:ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT)\b"
-    r"|\bnetwork error\b|\bfetch failed\b|\bconnection (?:reset|refused|closed|timed out)\b",
+    r"(?:(?:fetch failed|network error)[: ]+)?(?:ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT)"
+    r"|network error|fetch failed|connection (?:reset|refused|closed|timed out)",
     re.I,
 )
 QUOTA_DIAGNOSTIC = re.compile(
-    r"\b(?:quota exceeded|usage limit|insufficient quota|out of quota"
-    r"|quota exhausted)\b",
+    r"(?:quota exceeded|usage limit reached|insufficient quota|out of quota|quota exhausted)[.!]?",
     re.I,
 )
 QUOTA_TYPES = frozenset({"insufficient_quota", "quota_exhausted", "quota_exceeded"})
-RATE_DIAGNOSTIC = re.compile(r"\b(?:rate limit(?:ed)?|rate_limit|too many requests)\b|(?:^|\D)429(?:\D|$)", re.I)
+RATE_DIAGNOSTIC = re.compile(
+    r"(?:429|(?:HTTP 429 RESOURCE_EXHAUSTED: )?(?:rate limit(?:ed| exceeded)?|too many requests)"
+    r"(?:[.;] retry (?:after|in) \d{1,6}(?: seconds?)?)?)[.!]?", re.I,
+)
 RATE_TYPES = frozenset({"rate_limit_error", "rate_limited", "rate_limit_exceeded", "too_many_requests"})
-RETRY_AFTER = re.compile(r"\bretry[- ]after[:= ]+(\d+)\b|\bretry in (\d+)\s*(?:seconds?|s)\b", re.I)
-
-
-def _collect_codes(value, codes):
-    if isinstance(value, dict):
-        for key in ("type", "code"):
-            if isinstance(value.get(key), str):
-                codes.add(value[key].lower())
-        for item in value.values():
-            if isinstance(item, (dict, list)):
-                _collect_codes(item, codes)
-    elif isinstance(value, list):
-        for item in value:
-            if isinstance(item, (dict, list)):
-                _collect_codes(item, codes)
+RETRY_AFTER = re.compile(r"\bretry (?:after|in) (\d{1,6})\b", re.I)
+ERROR_EVENTS = frozenset({"error", "turn.failed", "session.error", "response.failed"})
 
 
 def _result_evidence(result):
-    fields = [str(result.get(field) or "") for field in ("stdout", "stderr", "error")]
-    codes = set()
-    for text in fields:
-        for obj in _json_objects(text):
-            _collect_codes(obj, codes)
-    return "\n".join(fields), codes
+    # Plain diagnostics must occupy the complete stderr stream. In event streams only
+    # top-level error envelopes contribute evidence, never arbitrary nested tool text.
+    messages = [str(result.get("stderr") or "").strip()]
+    codes, retries = set(), []
+    for stream in ("stdout", "stderr"):
+        for obj in json_objects(result.get(stream)):
+            kind = obj.get("type")
+            if kind == "result" and obj.get("is_error") is True and isinstance(obj.get("result"), str):
+                messages.append(obj["result"].strip())
+                continue
+            if (kind is not None and (not isinstance(kind, str) or kind not in ERROR_EVENTS)
+                    or kind is None and "error" not in obj):
+                continue
+            error = obj.get("error")
+            if isinstance(error, str):
+                codes.add(error.lower())
+            elif isinstance(error, dict):
+                obj = error
+            for key in ("type", "code"):
+                if isinstance(obj.get(key), str):
+                    codes.add(obj[key].lower())
+            status = obj.get("statusCode", obj.get("status"))
+            if status == 401:
+                codes.add("authentication_error")
+            elif status == 429:
+                codes.add("rate_limited")
+            if isinstance(obj.get("message"), str):
+                messages.append(obj["message"].strip())
+            seconds = obj.get("retry_after")
+            if type(seconds) is int and 0 <= seconds <= 86400:
+                retries.append(seconds)
+    return messages, codes, retries
 
 
 def quota_exhausted_evidence(result):
-    message, codes = _result_evidence(result)
-    return bool(codes & QUOTA_TYPES) or bool(QUOTA_DIAGNOSTIC.search(message))
+    messages, codes, _ = _result_evidence(result)
+    return bool(codes & QUOTA_TYPES) or any(QUOTA_DIAGNOSTIC.fullmatch(text) for text in messages)
 
 
 def rate_limited_evidence(result):
-    message, codes = _result_evidence(result)
-    return bool(codes & RATE_TYPES) or bool(RATE_DIAGNOSTIC.search(message))
+    messages, codes, _ = _result_evidence(result)
+    return bool(codes & RATE_TYPES) or any(RATE_DIAGNOSTIC.fullmatch(text) for text in messages)
 
 
 def retry_after_seconds(result):
-    match = RETRY_AFTER.search("\n".join(str(result.get(field) or "")
-                                         for field in ("stdout", "stderr", "error")))
-    return int(match.group(1) or match.group(2)) if match else None
+    messages, _, retries = _result_evidence(result)
+    for text in messages:
+        if RATE_DIAGNOSTIC.fullmatch(text) and (match := RETRY_AFTER.search(text)):
+            seconds = int(match[1])
+            if seconds <= 86400:
+                retries.append(seconds)
+    return max(retries, default=None)
 
 
 def classify_result(result, operation="run"):
@@ -333,7 +325,7 @@ def classify_result(result, operation="run"):
         elif result.get("launch_error") == "failed":
             result["error_code"] = "CLI_LAUNCH_FAILED"
         else:
-            message = "\n".join(str(result.get(field) or "") for field in ("stderr", "stdout", "error"))
+            messages, _, _ = _result_evidence(result)
             if quota_exhausted_evidence(result):
                 result["error_code"] = "QUOTA_EXHAUSTED"
             elif rate_limited_evidence(result):
@@ -341,7 +333,7 @@ def classify_result(result, operation="run"):
                 seconds = retry_after_seconds(result)
                 if seconds is not None:
                     result["retry_after"] = seconds
-            elif NETWORK_DIAGNOSTIC.search(message):
+            elif any(NETWORK_DIAGNOSTIC.fullmatch(text) for text in messages):
                 result["error_code"] = "NETWORK_ERROR"
             else:
                 result["error_code"] = "UNKNOWN_ERROR"
@@ -360,7 +352,7 @@ def probe(app, agent_id, adapter, timeout):
         if detect["status"] == "ok":
             if adapter["login_check"] != LOGIN_UNKNOWN:
                 login = run_agent(adapter, "login_check", **options)
-                login_auth_failed = explicit_auth_failure(login)
+                login_auth_failed = explicit_auth_failure(login, login=True)
                 login.update(stdout="", stderr="")
             if login and login["status"] == "ok" and "quota" in adapter:
                 usage = run_agent(adapter, "quota", **options)
@@ -378,6 +370,11 @@ def get_status(app, agent_id, *, timeout=PROBE_SECONDS):
         adapter = app.adapters[agent_id]
     result = probe(app, agent_id, adapter, timeout)
     result.pop("auth_failed", None)
+    if result["quota"] is not None:
+        result["quota"] = public_result(result["quota"]) | quota_values(adapter, result["quota"])
+    for field in ("detect", "login_check"):
+        if result[field] is not None:
+            result[field] = public_result(result[field])
     return result
 
 
@@ -506,7 +503,7 @@ def run_connection(app, key, adapter, *, prompt, cwd, timeout, cancel, edit=Fals
         check = run_agent(adapter, "login_check", cwd=cwd, timeout=min(timeout, PROBE_SECONDS),
                           cancel=cancel, env=env)
         if check["status"] != "ok":
-            return check
+            return public_result(classify_result(check, "login_check"))
     operation = "run_edit" if edit else "run"
     result = run_agent(adapter, operation, prompt=prompt, cwd=cwd, timeout=timeout, cancel=cancel,
                        env=env, command=command)
@@ -514,7 +511,7 @@ def run_connection(app, key, adapter, *, prompt, cwd, timeout, cancel, edit=Fals
     if result.get("error_code") == "QUOTA_EXHAUSTED":
         record_quota_failure(app, key, adapter, result, snapshot)
     record_auth_failure(app, key, adapter, result, snapshot)
-    return result
+    return public_result(result)
 
 
 def try_agent(app, match, body):

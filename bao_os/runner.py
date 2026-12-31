@@ -8,9 +8,12 @@ import time
 from pathlib import Path
 
 from . import system
+from .cli_output import PROFILES, ReportedFailure, final_answer
 
 
 def parse_answer(stdout, output):
+    if output["mode"] in PROFILES:
+        return final_answer(stdout, output["mode"])
     if output["mode"] == "text":
         return stdout
     lines = stdout.splitlines() if output["mode"] == "jsonl" else [stdout]
@@ -150,6 +153,8 @@ def run_agent(adapter, operation="run", *, prompt="", cwd=None, timeout=60, canc
     elif operation in ("run", "run_edit"):
         try:
             result["answer"] = parse_answer(result["stdout"], adapter["output"])
+        except ReportedFailure:
+            result["status"] = "error"
         except ValueError as exc:
             result.update(status="error", error=str(exc), error_code="INVALID_OUTPUT")
     return result
