@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from . import system
 from .adapters import load_adapters, validate_adapter
 from .cli_output import json_objects
+from .invocation import describe
 from .results import public_result
 from .runner import command_template, resolve_executable, run_agent
 
@@ -499,18 +500,21 @@ def run_connection(app, key, adapter, *, prompt, cwd, timeout, cancel, edit=Fals
             "permission": {"*": "deny"},
             "policies": [{"action": "tool.use", "resource": "*", "effect": "deny"}],
         })}
+    operation = "run_edit" if edit else "run"
     if key == "ollama" and env is not None:
         check = run_agent(adapter, "login_check", cwd=cwd, timeout=min(timeout, PROBE_SECONDS),
                           cancel=cancel, env=env)
         if check["status"] != "ok":
-            return public_result(classify_result(check, "login_check"))
-    operation = "run_edit" if edit else "run"
+            check = classify_result(check, "login_check")
+            check["invocation"] = describe(key, operation, check, builtin=True)
+            return public_result(check)
     result = run_agent(adapter, operation, prompt=prompt, cwd=cwd, timeout=timeout, cancel=cancel,
                        env=env, command=command)
     result = classify_result(result, operation)
     if result.get("error_code") == "QUOTA_EXHAUSTED":
         record_quota_failure(app, key, adapter, result, snapshot)
     record_auth_failure(app, key, adapter, result, snapshot)
+    result["invocation"] = describe(key, operation, result, builtin=key in app.builtins)
     return public_result(result)
 
 
@@ -541,7 +545,8 @@ def try_agent(app, match, body):
                    tried_command=excluded.tried_command, error_code=NULL, blocking_code=NULL""",
                 (key, json.dumps(command)))
             _bump_generation(app, key)
-    payload = {field: result.get(field) for field in ("status", "answer", "stdout", "stderr", "error", "error_code")}
+    payload = {field: result.get(field) for field in
+               ("status", "answer", "stdout", "stderr", "error", "error_code", "invocation")}
     if "retry_after" in result:
         payload["retry_after"] = result["retry_after"]
     return 200, payload | {"seconds": time.monotonic() - start}
@@ -598,7 +603,8 @@ def try_draft(app, match, body):
     ok = result["status"] == "ok" and isinstance(result.get("answer"), str) and bool(result["answer"].strip())
     if result["status"] == "ok" and not ok:
         result = {**result, "status": "error", "answer": None, "error": "没有收到有效答复"}
-    payload = {field: result.get(field) for field in ("status", "answer", "stdout", "stderr", "error", "error_code")}
+    payload = {field: result.get(field) for field in
+               ("status", "answer", "stdout", "stderr", "error", "error_code", "invocation")}
     if "retry_after" in result:
         payload["retry_after"] = result["retry_after"]
     payload["seconds"] = time.monotonic() - start

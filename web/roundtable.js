@@ -118,12 +118,13 @@ function detailChips() {
 function speechItem(turn) {
   if (turn.phase === "question") return bubble({ content: turn.text });
   const status = `<small class="muted">${esc([roleLabels[turn.phase], timeLabel(turn.created_at)].filter(Boolean).join(" · "))}</small>`;
+  const details = invocationDetails(turn.invocations);
   if (!turn.text) return bubble({ agent: turn.agent_id }, { status, body: `<p class="muted">${turn.status === "skipped"
-    ? tr("这一轮没参加", "Sat this round out") : tr("没答上来", "No answer")}${turn.error ? tr("：", ": ") + esc(said(turn.error)) : ""}</p>` });
+    ? tr("这一轮没参加", "Sat this round out") : tr("没答上来", "No answer")}${turn.error ? tr("：", ": ") + esc(said(turn.error)) : ""}</p>${details}` });
   const shown = reading.open[turn.id] ?? reading.detail === "full";
   const short = reading.detail === "full" ? "compact" : reading.detail;
   const long = speechExcerpt(turn.text, short) !== speechExcerpt(turn.text, "full");
-  return bubble({ agent: turn.agent_id }, { status, body: speechExcerpt(turn.text, shown ? "full" : short) })
+  return bubble({ agent: turn.agent_id }, { status, body: speechExcerpt(turn.text, shown ? "full" : short) + details })
     + (long ? `<button type="button" class="btn sm rt-more" data-rt-open="${turn.id}" aria-expanded="${shown}">${
       shown ? tr("收起", "Fold") : tr("展开全文", "Show all")}</button>` : "");
 }
@@ -181,7 +182,7 @@ function drawRecord(talk) {
     }).join("")}</section>`;
   } else body = `<article class="card rt-conclusion"><header class="card-header"><h3 class="card-title">${tr("结论", "Conclusion")}</h3></header>
     ${conclusion ? `<p class="muted">${tr("总结者", "Summed up by")} · ${esc(agentName(conclusion.agent_id))}</p>
-      <div class="rt-outcomes">${renderMd(conclusion.text)}</div>`
+      <div class="rt-outcomes">${renderMd(conclusion.text)}</div>${invocationDetails(conclusion.invocations)}`
       : `<h4>${topicStatus[talk.status][0]}</h4><p>${esc(said(talk.note))}</p>`}</article>`;
   const old = root.querySelector(`[data-talk="${talk.id}"] .scroll-view`)?.scrollTop || 0;
   root.innerHTML = `<div class="chat-layout rt-record" data-talk="${talk.id}" data-kind="record">

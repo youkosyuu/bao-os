@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from . import connect, discuss, memory, system
-from .results import public_result
+from .results import public_result, stored_invocation
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS plan (
@@ -20,6 +20,12 @@ CREATE TABLE IF NOT EXISTS plan (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS plan_discussion ON plan(discussion_id);
+CREATE TABLE IF NOT EXISTS plan_invocation (
+    id INTEGER PRIMARY KEY,
+    plan_id INTEGER NOT NULL REFERENCES plan(id),
+    invocation TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS plan_invocation_plan ON plan_invocation(plan_id);
 CREATE TABLE IF NOT EXISTS card (
     plan_id INTEGER NOT NULL REFERENCES plan(id),
     position INTEGER NOT NULL,
@@ -125,7 +131,21 @@ def get_plan(app, plan_id):
         db.execute("BEGIN")
         plan = _plan(db, plan_id)
         plan["cards"] = _cards(db, plan_id)
+        plan["invocations"] = [json.loads(row["invocation"]) for row in db.execute(
+            "SELECT invocation FROM plan_invocation WHERE plan_id = ? ORDER BY id", (plan_id,)
+        )]
+        history = {}
+        for table, role in (("card_execution", "execution"), ("card_review", "review")):
+            for row in db.execute(
+                f"""SELECT h.position, h.attempt, r.id, r.status, r.result FROM {table} h
+                    JOIN runs r ON r.id = h.run_id WHERE h.plan_id = ? ORDER BY h.attempt""", (plan_id,)
+            ):
+                history.setdefault(row["position"], []).append({
+                    "attempt": row["attempt"], "run_id": row["id"], "role": role, "status": row["status"],
+                    "invocation": stored_invocation(row["result"]),
+                })
     for card in plan["cards"]:
+        card["invocations"] = sorted(history.get(card["position"], []), key=lambda entry: entry["run_id"])
         try:
             card["files"] = _files(_directory(app, plan_id, card["position"]))
         except (OSError, RuntimeError):
@@ -245,7 +265,7 @@ def _draft(app, plan_id):
             "做的时候没有人能回答问题：不要写向用户提问的卡，缺的信息写明合理假设。用请求所用的语言写。"
             f"\n\n{memory.context(app)}\n\n{plan['request']}"
         )
-        result = _ask(app, agent_id, prompt)
+        result = _plan_attempt(app, plan_id, agent_id, prompt)
         if result["status"] != "ok":
             raise ValueError("AI 未能完成分工，请检查接入状态后重试。")
         try:
@@ -253,7 +273,7 @@ def _draft(app, plan_id):
         except ValueError:
             if app.stopping.is_set():
                 return
-            result = _ask(app, agent_id, prompt + "\n\n请重新生成，只输出有效的分工卡 JSON 对象。")
+            result = _plan_attempt(app, plan_id, agent_id, prompt + "\n\n请重新生成，只输出有效的分工卡 JSON 对象。")
             if result["status"] != "ok":
                 raise ValueError("AI 未能完成分工，请检查接入状态后重试。")
             cards = _parse_plan(result.get("answer"))
@@ -272,6 +292,15 @@ def _draft(app, plan_id):
             [(plan_id, *card) for card in cards],
         )
         db.execute("UPDATE plan SET status = 'draft' WHERE id = ?", (plan_id,))
+
+
+def _plan_attempt(app, plan_id, agent_id, prompt):
+    result = _ask(app, agent_id, prompt)
+    invocation = public_result(result).get("invocation")
+    if invocation is not None:
+        with _write(app) as db:
+            db.execute("INSERT INTO plan_invocation (plan_id, invocation) VALUES (?, ?)", (plan_id, _json(invocation)))
+    return result
 
 
 def plan_cards(app, *, discussion_id=None, request=None):

@@ -47,6 +47,7 @@ function cardRow(card, plan) {
           ? ` · ${tr("由", "checked by")} ${esc(agentName(card.reviewer_id))}${tr(" 检查", "")}` : ""}${card.attempt > 1 ? ` · ${tr(`第 ${card.attempt} 次`, `attempt ${card.attempt}`)}` : ""}</p>` : ""}
         ${doneText(card.result) ? `<details class="rt-extra"><summary>${tr("看结果", "Result")}</summary>${renderMd(doneText(card.result))}</details>` : ""}
         ${doneText(card.review) ? `<details class="rt-extra"><summary>${tr("检查意见", "Review")}</summary>${renderMd(card.review.reason || doneText(card.review))}</details>` : ""}
+        ${invocationDetails(card.invocations)}
         ${card.files?.length ? `<div class="plan-controls">${fileLinks(plan, card)}</div>` : ""}
         ${card.status === "failed" ? `<div class="plan-controls">${planButton("retry", tr("再做一次", "Try again"), card.position, "primary")}</div>` : ""}`}
   </li>`;
@@ -58,6 +59,7 @@ function planCard(plan) {
     <div class="plan-line"><h3>${tr("分工卡", "Work plan")}</h3><span class="plan-meta">${planStates[plan.status]}</span></div>
     <p class="plan-title">${esc(plan.title || plan.request)}</p>
     ${plan.note || plan.status === "planning" ? `<p role="status">${esc(said(plan.note) || tr("正在拆成分工卡，拆好显示在这里。", "Making the plan. It will appear here."))}</p>` : ""}
+    ${invocationDetails(plan.invocations?.map(invocation => ({ invocation })), tr("拆分详情", "Planning details"))}
     ${plan.cards.length && plan.status !== "draft" ? `<p class="muted">${tr(`${done} / ${plan.cards.length} 项完成`, `${done} of ${plan.cards.length} done`)}</p>` : ""}
     ${plan.cards.length ? `<ol class="plan-items">${plan.cards.map(card => cardRow(card, plan)).join("")}</ol>` : ""}
     <div class="plan-controls">

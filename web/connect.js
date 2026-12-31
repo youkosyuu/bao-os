@@ -50,7 +50,8 @@ function agentRow(agent) {
     <span class="rt-topic-line"><strong>${esc(demoNames[agent.id] || agent.name)}</strong><span class="rt-topic-status" data-tone="${tone}">${label}</span></span>
     <span class="rt-topic-note">${esc(note)}</span>
     ${issue ? `<p class="agent-tried" role="status">${esc(issue)}</p>` : ""}
-    ${tried[agent.id] ? `<p class="agent-tried" role="status">${esc(tried[agent.id])}</p>` : ""}
+    ${tried[agent.id] ? `<p class="agent-tried" role="status">${esc(tried[agent.id].message)}</p>
+      ${invocationDetails([tried[agent.id]])}` : ""}
     <details><summary>${tr("命令和说明", "Command and links")}</summary>${commandBlock(agent)}
       ${agent.tested?.date ? `<p class="muted">${tr("接入文件实测记录", "Adapter test record")} · ${esc(agent.tested.date)}</p>` : ""}
       <div class="plan-controls">${official(tr("安装说明", "How to install"), agent.install_url)}${official(tr("登录说明", "How to sign in"), agent.login_url)}
@@ -92,8 +93,9 @@ async function askGreeting(agent) {
   showToast(tr("正在等它回答…", "Waiting for its answer…"), 60000);
   const result = await api(`agents/${agent.id}/try`, { command: agent.command });
   const ok = result.status === "ok" && Boolean(result.answer && result.answer.trim());
-  tried[agent.id] = ok ? `${tr("它回答了：", "It said: ")}${said(result.answer)}`
+  const message = ok ? `${tr("它回答了：", "It said: ")}${said(result.answer)}`
     : `${tr("没答上来：", "No answer: ")}${failureHint(result.error_code)}${retryNote(result.retry_after)}`;
+  tried[agent.id] = { message, status: result.status, invocation: result.invocation };
   showToast(ok ? tr("试成功了", "It works") : tr("没答上来", "No answer"));
   return ok;
 }

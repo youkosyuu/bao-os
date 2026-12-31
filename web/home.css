@@ -266,6 +266,8 @@ body:has(.voice-notice[data-on="yes"]:not([data-words="yes"])) .topbar { padding
 .rt-form .rt-voice-head .field-label { margin: 0; }
 .rt-extra { margin-top: 10px; }
 .rt-extra summary { cursor: pointer; font-weight: 600; }
+.invocation-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 4px 12px; font-size: 13px; }
+.invocation-fields dd { margin: 0; overflow-wrap: anywhere; }
 .rt-form .rt-extra { padding: 9px 10px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); }
 .rt-form .rt-extra > .check-chip { margin-top: 10px; width: fit-content; }
 .rt-form-footer { justify-content: space-between; margin-top: 12px; }

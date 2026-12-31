@@ -9,6 +9,7 @@ from pathlib import Path
 
 from . import system
 from .cli_output import PROFILES, ReportedFailure, final_answer
+from .invocation import reported, requested
 
 
 def parse_answer(stdout, output):
@@ -79,6 +80,11 @@ def run_agent(adapter, operation="run", *, prompt="", cwd=None, timeout=60, canc
     argv = list(command) if command is not None else expand_command(
         adapter[operation], resolve_executable(adapter, operation) or adapter[operation][0]
     )
+    is_run = operation in ("run", "run_edit")
+    if is_run:
+        # Inspect the resolved command before substituting any prompt.
+        program = Path(argv[0]).stem.lower()
+        result["invocation"] = requested(argv, short_model=program in ("claude", "codex", "opencode"))
     input_data = None
     if operation in ("run", "run_edit"):
         if adapter["input"] == "stdin":
@@ -99,6 +105,7 @@ def run_agent(adapter, operation="run", *, prompt="", cwd=None, timeout=60, canc
             held.write(input_data)
             held.seek(0)
             input_data = None
+        started = time.monotonic()
         process = subprocess.Popen(
             argv, cwd=cwd, env=env, shell=False, stdin=stdin,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, **system.own_group(),
@@ -142,10 +149,14 @@ def run_agent(adapter, operation="run", *, prompt="", cwd=None, timeout=60, canc
                     process.stdout.close()
                     process.stderr.close()
                 process.wait()
+    if is_run:
+        result["duration_ms"] = int((time.monotonic() - started) * 1000)
     if system.WINDOWS:
         stdout, stderr = stdout.replace(b"\r\n", b"\n"), stderr.replace(b"\r\n", b"\n")
     result.update(status=status, stdout=stdout.decode("utf-8", "replace"),
                   stderr=stderr.decode("utf-8", "replace"), returncode=process.returncode)
+    if is_run:
+        result["invocation"].update(reported(result["stdout"], adapter["output"]["mode"]))
     if status != "ok":
         return result
     if process.returncode:
