@@ -56,6 +56,7 @@ Host、Origin 或写令牌校验失败为 403。取消与自然结束可能同�
 - `store.Store(path)` 初始化持久化。公开方法为 `create_run(agent_id, prompt)`、`finish_run(run_id, result)`、`get_run(run_id)`。
 - `server.Application(root, db_path)` 持有接入、令牌和执行状态。公开生命周期方法为 `start_run(agent_id, prompt)`、`cancel_run(run_id)`、`close()`。`server.make_server(app, port=0)` 创建回环 HTTP 服务器。
 - 程序入口在初始化 Application（打开数据库并恢复任务）之前锁定规范化的数据目录，并持有锁直到服务关闭和应用清理完成。锁文件保留在目录中，操作系统随文件关闭或进程退出释放锁。
+- Windows 桌面入口可复用正在运行的实例。持锁进程通过数据目录专用的本机命名管道提供端口及会话令牌的摘要。第二次启动仅请求回环地址，并核对会话摘要及数据目录，等候就绪有超时。服务保留原有关闭流程。
 
 # 模块约定
 

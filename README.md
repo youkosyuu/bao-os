@@ -14,7 +14,7 @@ Bao OS 是一个在自己电脑上运行的小程序，让你已经装好、登�
 
 1. **启动。**
 
-   **Windows（新加，还没用真 AI 试过）：** 在本页点绿色的「Code」→「Download ZIP」，解压后双击文件夹里的 `start-windows.bat`。没装 Python 的话，它会告诉你去哪里装。Windows 可能会提醒这个文件来自网上，它是纯文本，可以先用记事本打开看看。
+   **Windows：** 下载并解压 ZIP 后，双击 `start-windows.pyw`，需要 Windows 已将 `.pyw` 关联到 Python。系统托盘里的 Bao OS 图标可重新打开页面、复制地址或退出。用同一数据目录再启动会打开已有服务。排查启动问题或安装 Python 时可双击 `start-windows.bat`。
 
    **macOS、Linux：** 在本目录运行：
 

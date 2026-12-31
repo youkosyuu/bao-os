@@ -14,7 +14,7 @@ You need Python 3.9 or newer on macOS, Windows or Linux. Bao OS uses only the Py
 
 1. **Start it.**
 
-   **Windows (new, not yet tried with real AIs):** click the green **Code** button on this page, then **Download ZIP**. Unpack it and double-click `start-windows.bat` in the folder. If Python is missing, it tells you where to get it. Windows may warn that the file came from the internet; it is plain text, so you can read it in Notepad first.
+   **Windows:** Download and unpack the ZIP, then double-click `start-windows.pyw` on a machine with Python associated with `.pyw` files. Use the Bao OS notification area icon to reopen the page, copy the address, or quit. Starting with the same data directory opens the existing service. Use `start-windows.bat` to troubleshoot startup or get help installing Python.
 
    **macOS, Linux:** in this folder, run:
 
