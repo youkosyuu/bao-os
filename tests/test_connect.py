@@ -119,6 +119,32 @@ class ConnectTests(unittest.TestCase):
         app.adapters["claude-code"] = adapter
         return adapter
 
+    def test_unknown_login_requires_matching_trial(self):
+        base = "/api/agents"
+        path = base + "/opencode"
+        adapter = self.app.adapters["opencode"]
+        self.app.adapters = {"opencode": adapter}
+        adapter["detect"] = ["@python", "-c", "print('version')"]
+        adapter["run"] = ["@python", "-c", "print('ok')", "{prompt}"]
+
+        def scan():
+            return self.call("POST", base + "/scan", {})[1]["agents"][0]
+
+        item = scan()
+        self.assertEqual((item["state"], item["error_code"]), ("unverified", None))
+        command = item["command"]
+        enable = dict(enabled=True, command=command)
+        self.assertEqual(self.call("POST", path + "/enable", enable)[0], 409)
+        self.assertEqual(self.call("POST", path + "/try", dict(command=command))[1]["status"], "ok")
+        self.assertEqual(scan()["state"], "ready")
+        self.assertEqual(self.call("POST", path + "/enable", enable)[0], 200)
+        adapter["run"] = ["@python", "-c", "import sys; sys.exit('Not logged in')", "{prompt}"]
+        changed = scan()
+        self.assertEqual((changed["state"], changed["enabled"]), ("unverified", False))
+        self.call("POST", path + "/try", dict(command=changed["command"]))
+        failed = scan()
+        self.assertEqual((failed["state"], failed["error_code"]), ("login", "AUTH_REQUIRED"))
+
     def test_import_requires_confirmation_and_try(self):
         base = "/api/agents"
         item = base + "/custom"

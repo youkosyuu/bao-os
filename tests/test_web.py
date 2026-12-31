@@ -143,6 +143,10 @@ class WebTests(unittest.TestCase):
 
     def test_connect_page_offers_try_for_unverified_without_showing_login(self):
         text = (WEB / "connect.js").read_text("utf-8")
+        self.assertNotIn("还没实测", text)
+        self.assertNotIn("Tested on macOS", text)
+        self.assertIn('tr("点击“试一下”验证当前命令。", "Choose Try to verify the current command.")', text)
+        self.assertIn('tr("接入文件实测记录", "Adapter test record")', text)
         self.assertIn('unverified: [tr("待验证", "Verify first")', text)
         self.assertRegex(text, r"usable\s*=\s*[^;]*unverified")
         self.assertRegex(text, r"usable\s*=\s*[^;]*error")

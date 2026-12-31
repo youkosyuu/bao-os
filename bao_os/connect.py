@@ -36,6 +36,7 @@ PROBE_SECONDS = 20 if system.WINDOWS else 5
 PROMPT = "请只回复一句问候，不调用工具，不访问文件。"
 TRANSIENT_ERRORS = frozenset({"DETECT_TIMEOUT", "DETECT_FAILED", "AUTH_CHECK_FAILED"})
 RELIABLE_STATES = frozenset({"ready", "login"})
+LOGIN_UNKNOWN = ["@python", "-m", "bao_os.demo", "login_unknown"]
 SETTINGS_AGENT = "claude-code"
 SETTINGS_MODES = ("isolated", "user")
 
@@ -405,7 +406,7 @@ def probe(app, agent_id, adapter, timeout):
                        env=local_environment(app, agent_id))
         detect = run_agent(adapter, "detect", **options)
         if detect["status"] == "ok":
-            if adapter["login_check"] != ["@python", "-m", "bao_os.demo", "login_unknown"]:
+            if adapter["login_check"] != LOGIN_UNKNOWN:
                 login = run_agent(adapter, "login_check", **options)
                 login_auth_failed = explicit_auth_failure(login)
                 login.update(stdout="", stderr="")
@@ -499,23 +500,16 @@ def scan(app, match, body):
                 state, error_code = "missing", None
                 if result["detect"]["status"] == "ok":
                     login = result["login_check"]
-                    if key not in app.builtins:
-                        tried = bool(previous and previous["tried_ok"] and command
-                                     and previous["tried_command"] == json.dumps(command))
-                        state, error_code = ("ready", None) if tried else ("unverified", None)
-                    elif result.get("auth_failed"):
+                    if result.get("auth_failed"):
                         state, error_code = "login", "AUTH_REQUIRED"
                     elif login is not None and login["status"] != "ok":
                         state, error_code = "error", "AUTH_CHECK_FAILED"
-                    elif key == SETTINGS_AGENT:
+                    elif key == SETTINGS_AGENT or login is None:
                         tried = bool(previous and previous["tried_ok"] and command
                                      and previous["tried_command"] == json.dumps(command))
                         state, error_code = ("ready" if tried else "unverified"), None
                     else:
-                        tried = (login is None and previous
-                                 and previous["tried_ok"] and command
-                                 and previous["tried_command"] == json.dumps(command))
-                        state = "ready" if (login or {}).get("status") == "ok" or tried else "login"
+                        state = "ready"
                 elif result["detect"].get("launch_error") == "not_found":
                     state, error_code = "missing", "CLI_NOT_FOUND"
                 elif result["detect"].get("launch_error") == "permission":
@@ -628,8 +622,9 @@ def enable(app, match, body):
                        or body.get("command") != command or body.get("edit_command") != edit_command):
             return 409, {"error": "请先确认当前完整命令"}
         row = db.execute("SELECT tried_ok, tried_command FROM agent_state WHERE agent_id=?", (key,)).fetchone()
-        if active and (key not in app.builtins or key == SETTINGS_AGENT) and not (row and row["tried_ok"]
-                and row["tried_command"] == json.dumps(command)):
+        needs_trial = (key not in app.builtins or key == SETTINGS_AGENT
+                       or adapter.get("login_check") == LOGIN_UNKNOWN)
+        if active and needs_trial and not (row and row["tried_ok"] and row["tried_command"] == json.dumps(command)):
             return 409, {"error": "请先试问并确认答案"}
         with db:
             db.execute(
