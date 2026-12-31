@@ -55,6 +55,7 @@ Host、Origin 或写令牌校验失败为 403。取消与自然结束可能同�
 - `runner.parse_answer(stdout, output)` 解析运行答案。运行结果字段为 status、answer、stdout、stderr、returncode、error。status 可取 ok、error、timeout、cancelled、unavailable。返回码和答复缺失时为 null。进程输出按 UTF-8 解码，替换无效字节，保留换行和标准错误。启动和解析错误通过 error 返回。
 - `store.Store(path)` 初始化持久化。公开方法为 `create_run(agent_id, prompt)`、`finish_run(run_id, result)`、`get_run(run_id)`。
 - `server.Application(root, db_path)` 持有接入、令牌和执行状态。公开生命周期方法为 `start_run(agent_id, prompt)`、`cancel_run(run_id)`、`close()`。`server.make_server(app, port=0)` 创建回环 HTTP 服务器。
+- 程序入口在初始化 Application（打开数据库并恢复任务）之前锁定规范化的数据目录，并持有锁直到服务关闭和应用清理完成。锁文件保留在目录中，操作系统随文件关闭或进程退出释放锁。
 
 # 模块约定
 
@@ -62,7 +63,7 @@ Host、Origin 或写令牌校验失败为 403。取消与自然结束可能同�
 
 | 模块 | 后端 | 测试 | 负责 |
 | --- | --- | --- | --- |
-| Windows 的差异 | bao_os/system.py、start-windows.bat | tests/test_system.py | 找程序、绕开 .cmd、整组停止、不跟随链接、读成品 |
+| Windows 的差异 | bao_os/system.py、start-windows.bat | tests/test_system.py | 找程序、绕开 .cmd、整组停止、不跟随链接、读成品、锁定数据目录 |
 | 接入 AI | bao_os/connect.py、adapters.py、runner.py、agents/ | tests/test_connect.py | 接入文件、扫描、试一下、启用、添加、导入导出、额度 |
 | 讨论 | bao_os/discuss.py | tests/test_discuss.py | 回答、互评、结论、追问 |
 | 干活 | bao_os/work.py | tests/test_work.py | 分工卡、派活、检查、成品 |
