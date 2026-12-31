@@ -1,11 +1,15 @@
+import json
 import os
+import queue
 from pathlib import Path
 import subprocess
 import sys
+import threading
 import tempfile
 import time
 import unittest
 from unittest.mock import patch
+from urllib.request import Request, urlopen
 
 from bao_os import system
 from bao_os.adapters import load_adapters
@@ -154,6 +158,172 @@ class SystemTests(unittest.TestCase):
                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(b"--data-dir", result.stdout)
+
+
+class InstanceTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name).resolve()
+        self.data = self.folder / "Bao 测试 数据"
+
+    def launch(self, data, *, graceful=False):
+        entry = ["-m", "bao_os"]
+        if graceful:
+            # Deliver Ctrl+C semantics over stdin without signalling the test runner's console.
+            entry = ["-c", "import _thread, runpy, sys, threading\n"
+                     "def stop():\n"
+                     "    if sys.stdin.readline(): _thread.interrupt_main()\n"
+                     "threading.Thread(target=stop, daemon=True).start()\n"
+                     "runpy.run_module('bao_os', run_name='__main__')"]
+        process = subprocess.Popen(
+            [sys.executable, "-B", *entry, "--data-dir", str(data), "--port", "0", "--no-browser"],
+            cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+        self.addCleanup(self.reap, process, graceful)
+        return process
+
+    @staticmethod
+    def reap(process, graceful):
+        if graceful and process.poll() is None:
+            try:
+                process.communicate(input="stop\n", timeout=5)
+                return
+            except subprocess.TimeoutExpired:
+                pass
+        if process.poll() is None:
+            process.kill()
+        process.communicate(timeout=5)
+
+    @staticmethod
+    def startup_line(process):
+        lines = queue.Queue()
+        threading.Thread(target=lambda: lines.put(process.stdout.readline()), daemon=True).start()
+        return lines.get(timeout=10)
+
+    def ready(self, process):
+        line = self.startup_line(process)
+        if not line:
+            self.fail(process.communicate(timeout=5)[1])
+        self.assertRegex(line, r"^http://127\.0\.0\.1:[0-9]+/\n$")
+        return line.strip().rstrip("/")
+
+    def rejected(self, data):
+        process = self.launch(data)
+        try:
+            stdout, stderr = process.communicate(timeout=5)
+        except subprocess.TimeoutExpired as exc:
+            self.fail(f"Duplicate did not exit within 5 seconds (stdout: {exc.output!r})")
+        self.assertNotEqual(process.returncode, 0)
+        self.assertEqual(stdout, "")
+        return stderr
+
+    def test_duplicate_data_directory_keeps_first_homepage(self):
+        first = self.launch(self.data)
+        url = self.ready(first)
+        try:
+            self.assertIn("Bao OS is already running", self.rejected(self.data))
+        finally:
+            with urlopen(url + "/", timeout=5) as response:
+                self.assertEqual(response.status, 200)
+
+    def test_equivalent_directory_conflicts_but_other_directory_can_start(self):
+        first = self.ready(self.launch(self.data))
+        other = self.folder / "other"
+        second = self.ready(self.launch(other))
+        self.assertNotEqual(first, second)
+        self.assertIn("Bao OS is already running", self.rejected(other / ".." / self.data.name))
+        if os.name == "nt":
+            self.assertIn("Bao OS is already running", self.rejected(self.data.with_name(self.data.name.lower())))
+
+    def test_unusable_data_directory_reports_path_and_permissions(self):
+        self.data.touch()
+        message = self.rejected(self.data)
+        self.assertIn("Check its path and permissions", message)
+        self.assertNotIn("Bao OS is already running", message)
+
+    def test_can_restart_after_normal_exit_and_force_kill(self):
+        first = self.launch(self.data, graceful=True)
+        self.ready(first)
+        _, error = first.communicate(input="stop\n", timeout=10)
+        self.assertEqual(first.returncode, 0, error)
+        second = self.launch(self.data)
+        self.ready(second)
+        second.kill()
+        second.wait(timeout=5)
+        self.assertNotEqual(second.returncode, 0)
+        self.ready(self.launch(self.data))
+
+    def request(self, url, path, *, token=None, body=None, expected=200):
+        headers = {}
+        if body is not None:
+            body = json.dumps(body).encode()
+            headers = {"Content-Type": "application/json", "X-Bao-Token": token}
+        with urlopen(Request(url + path, data=body, headers=headers), timeout=5) as response:
+            self.assertEqual(response.status, expected)
+            return json.load(response)
+
+    def test_duplicate_does_not_interrupt_a_live_discussion(self):
+        url = self.ready(self.launch(self.data, graceful=True))
+        token = self.request(url, "/api/session")["token"]
+        script = self.folder / "offline.py"
+        started = self.folder / "started"
+        release = self.folder / "release"
+        # The trial returns immediately. The real discussion waits on a test-controlled file.
+        script.write_text(
+            "import sys, time\n"
+            "from pathlib import Path\n"
+            "started, release = map(Path, sys.argv[1:])\n"
+            "if 'Ticket 08 offline question' in sys.stdin.read():\n"
+            "    started.touch()\n"
+            "    deadline = time.monotonic() + 30\n"
+            "    while not release.exists():\n"
+            "        if time.monotonic() >= deadline: sys.exit(1)\n"
+            "        time.sleep(0.02)\n"
+            "print('offline answer')\n", encoding="utf-8")
+        adapter = dict(load_adapters(ROOT / "agents")["echo"], name="Offline test",
+                       run=["@python", str(script), str(started), str(release)])
+        adapter.pop("run_edit")
+        adapter["capabilities"]["edit_files"] = False
+        agent = "/api/agents/offline"
+        imported = self.request(url, "/api/agents", token=token, expected=201,
+                                body={"id": "offline", "adapter": adapter})
+        command = {"command": imported["command"]}
+        self.assertEqual(self.request(url, agent + "/try", token=token, body=command)["status"], "ok")
+        self.assertTrue(self.request(url, agent + "/enable", token=token,
+                                     body={**command, "enabled": True})["enabled"])
+        discussion = self.request(url, "/api/discussions", token=token, expected=202,
+                                  body={"question": "Ticket 08 offline question", "agents": ["offline"]})
+        path = f"/api/discussions/{discussion['id']}"
+        try:
+            deadline = time.monotonic() + 10
+            while not started.exists():
+                self.assertLess(time.monotonic(), deadline, "Offline process did not start")
+                time.sleep(0.02)
+            answer = self.request(url, path)["turns"][1]
+            self.assertEqual(answer["status"], "running")
+            run_path = f"/api/runs/{answer['run_id']}"
+            duplicate = self.launch(self.data, graceful=True)
+            line = self.startup_line(duplicate)
+            self.assertEqual(self.request(url, run_path)["status"], "running")
+            self.assertEqual(self.request(url, path)["turns"][1], answer)
+            self.assertEqual(line, "")
+            _, error = duplicate.communicate(timeout=5)
+            self.assertNotEqual(duplicate.returncode, 0)
+            self.assertIn("Bao OS is already running", error)
+        finally:
+            release.touch()
+        deadline = time.monotonic() + 10
+        while True:
+            result = self.request(url, path)
+            if result["status"] != "running":
+                break
+            self.assertLess(time.monotonic(), deadline, result)
+            time.sleep(0.02)
+        self.assertEqual(result["status"], "done", result)
+        answers = [turn for turn in result["turns"] if turn["phase"] == "answer"]
+        self.assertEqual([(turn["run_id"], turn["status"], turn["text"]) for turn in answers],
+                         [(answer["run_id"], "ok", "offline answer\n")])
 
 
 if __name__ == "__main__":

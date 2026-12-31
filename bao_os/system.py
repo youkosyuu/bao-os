@@ -1,4 +1,5 @@
 """Everything that Windows does differently: finding, starting and stopping programs, and links."""
+import errno
 import os
 import re
 import shutil
@@ -16,6 +17,32 @@ PROGRAM_FOLDERS = ("~/.local/bin", "~/AppData/Roaming/npm") if WINDOWS else (
     "~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin")
 SCRIPT_REFUSED = "这款工具由 .cmd 脚本启动，Windows 会改坏问题里的符号。请改用它的 .exe 版本。"
 TOO_LONG = "问题太长，超过了 Windows 一条命令的长度上限。请缩短问题或减少共用记忆。"
+
+
+class DataDirectoryInUse(Exception):
+    pass
+
+
+def lock_data_directory(directory):
+    """Return an open file that holds the instance lock until it is closed."""
+    lock = (directory / ".instance.lock").open("a+b")
+    try:
+        if WINDOWS:
+            import msvcrt
+
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BaseException as exc:
+        lock.close()
+        if isinstance(exc, OSError) and exc.errno in (errno.EACCES, errno.EAGAIN):
+            raise DataDirectoryInUse from exc
+        raise
+    # Keep the file in place so all processes contend for the same file.
+    return lock
 
 
 def find(program):
