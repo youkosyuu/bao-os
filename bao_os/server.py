@@ -9,6 +9,7 @@ from urllib.parse import quote
 
 from . import connect, discuss, memory, system, work
 from .adapters import load_adapters
+from .invocation import describe
 from .store import Store
 
 MODULES = connect, memory, discuss, work
@@ -67,15 +68,18 @@ class Application:
 
     def ask(self, agent_id, prompt, *, cwd=None, timeout=3600, cancel=None, edit=False):
         """One question to one AI: the only way the modules reach an AI."""
+        problem = None
         with self.connect_lock:
             adapter = self.adapters[agent_id]
             connection = connect.agent(self, agent_id)
             if not connection["enabled"]:
-                return dict(status="unavailable", answer=None, stdout="", stderr="",
-                            returncode=None, error="接入尚未启用")
-        if edit and (cwd is None or "run_edit" not in adapter):
-            return dict(status="unavailable", answer=None, stdout="", stderr="",
-                        returncode=None, error="改文件需要编辑命令和明确的工作目录")
+                problem = "接入尚未启用"
+            elif edit and (cwd is None or "run_edit" not in adapter):
+                problem = "改文件需要编辑命令和明确的工作目录"
+        if problem is not None:
+            result = dict(status="unavailable", answer=None, stdout="", stderr="", returncode=None, error=problem)
+            result["invocation"] = describe(agent_id, "run_edit" if edit else "run", result)
+            return result
         command = None if connection["builtin"] else connection["edit_command" if edit else "command"]
         if cwd is None:  # An empty folder: a question needs no files, and no AI should wander through ours.
             cwd = self.data_dir / "chat"
@@ -101,6 +105,7 @@ class Application:
             except Exception as exc:
                 result = dict(status="error", answer=None, stdout="", stderr="",
                               returncode=None, error=str(exc))
+                result["invocation"] = describe(agent_id, "run", result)
             self.store.finish_run(run_id, result)
         finally:
             with self.lock:

@@ -4,7 +4,7 @@ import threading
 from contextlib import closing, contextmanager
 
 from . import connect, memory
-from .results import failure_text, public_result
+from .results import failure_text, public_result, stored_invocation
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS discussion (
@@ -33,6 +33,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS turn_agent_phase
     ON turn(discussion_id, round, phase, agent_id) WHERE phase IN ('answer', 'critique');
 CREATE INDEX IF NOT EXISTS turn_discussion ON turn(discussion_id);
 CREATE INDEX IF NOT EXISTS turn_run ON turn(run_id);
+CREATE TABLE IF NOT EXISTS turn_execution (
+    turn_id INTEGER NOT NULL REFERENCES turn(id),
+    run_id INTEGER NOT NULL REFERENCES runs(id),
+    PRIMARY KEY (turn_id, run_id)
+);
 """
 
 ACTIVE = ("running", "waiting")
@@ -68,7 +73,18 @@ def get_discussion(app, discussion_id):
         result["turns"] = [dict(row) for row in db.execute(
             "SELECT * FROM turn WHERE discussion_id = ? ORDER BY id", (discussion_id,)
         )]
+        history = {}
+        for run in db.execute(
+            """SELECT t.id, r.id AS run_id, r.status, r.result FROM turn t
+               JOIN turn_execution e ON e.turn_id = t.id JOIN runs r ON r.id = e.run_id
+               WHERE t.discussion_id = ? ORDER BY r.id""", (discussion_id,)
+        ):
+            history.setdefault(run["id"], []).append({
+                "run_id": run["run_id"], "status": run["status"], "invocation": stored_invocation(run["result"]),
+            })
         for turn in result["turns"]:
+            if turn["id"] in history:
+                turn["invocations"] = history[turn["id"]]
             if turn["status"] == "error":
                 turn["error"] = failure_text(turn["error"])
     return result
@@ -273,6 +289,7 @@ def _execute(app, discussion, rows, row, prior, cancel):
                     (agent, prompt),
                 ).lastrowid
                 db.execute("UPDATE turn SET run_id = ? WHERE id = ?", (run_id, row["id"]))
+                db.execute("INSERT INTO turn_execution VALUES (?, ?)", (row["id"], run_id))
             result = app.ask(agent, prompt, cancel=cancel)
             if hasattr(connect, "exhausted") and connect.exhausted(result):
                 quota_note = f"{app.adapters[agent].get('name', '这个 AI')} 额度不足，可稍后继续或跳过"
@@ -340,6 +357,7 @@ def _worker(app, discussion_id, cancel):
 def resume(app):
     """启动时恢复待执行阶段，并记录失去进程的调用。"""
     with _write(app) as db:
+        db.execute("INSERT OR IGNORE INTO turn_execution SELECT id, run_id FROM turn WHERE run_id IS NOT NULL")
         for row in db.execute("SELECT run_id FROM turn WHERE status = 'running' AND run_id IS NOT NULL"):
             _finish_run(db, row["run_id"], _error("运行进程已中断"))
         db.execute("UPDATE turn SET status = 'waiting', text = NULL, error = NULL WHERE status = 'running'")

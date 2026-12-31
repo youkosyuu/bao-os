@@ -93,12 +93,17 @@ class DemoFlowTests(unittest.TestCase):
         self.assertEqual([turn["phase"] for turn in discussion["turns"]],
                          ["question", "answer", "answer", "critique", "critique", "conclusion"])
         self.assertTrue(all(turn["status"] == "ok" for turn in discussion["turns"]))
+        for turn in discussion["turns"][1:]:
+            [attempt] = turn["invocations"]
+            self.assertEqual(attempt["invocation"]["agent_id"], turn["agent_id"])
+            self.assertIsNone(attempt["invocation"]["reported_model"])
         route("POST", f"memory/{entry['id']}", {"text": "更新后的共用记忆"})
         plan = route("POST", "plans", {"discussion_id": talk["id"]}, expected=202)
         path = f"plans/{plan['id']}"
         draft = settled(path, {"planning"})
         self.assertEqual(draft["title"], question[:39] + "…")
         self.assertEqual(draft["status"], "draft", draft)
+        self.assertEqual(len(draft["invocations"]), 1)
         self.assertEqual([card["status"] for card in draft["cards"]], ["waiting", "waiting"])
         self.assertFalse((app.data_dir / "work").exists())
 
@@ -108,6 +113,8 @@ class DemoFlowTests(unittest.TestCase):
         for card in done["cards"]:
             self.assertNotEqual(card["agent_id"], card["reviewer_id"])
             self.assertEqual(card["review"]["verdict"], "accepted")
+            self.assertEqual([entry["invocation"]["agent_id"] for entry in card["invocations"]],
+                             [card["agent_id"], card["reviewer_id"]])
         name = "交付清单.txt"
         downloaded, content = route("GET", path + "/cards/1/files/" + quote(name))
         self.assertEqual(downloaded, name)

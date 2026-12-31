@@ -37,6 +37,86 @@ class ConnectTests(unittest.TestCase):
                 return handler(self.app, match, body)
         self.fail(path)
 
+    def test_trial_separates_requested_and_reported_model(self):
+        report = self.db.parent / "emit-model"
+        script = self.db.parent / "model_tool.py"
+        script.write_text(
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "assert sys.argv[1:] == ['--model', 'model-a']\n"
+            "result = {'type': 'result', 'subtype': 'success', 'is_error': False,\n"
+            "          'result': 'I am actually Model C', 'extra': 'synthetic-secret'}\n"
+            f"report = Path({str(report)!r})\n"
+            "if report.exists(): result['modelUsage'] = {report.read_text(): {}}\n"
+            "print(json.dumps(result))\n", encoding="utf-8")
+        config = dict(self.adapter, run=["@python", str(script), "--model", "model-a"],
+                      output={"mode": "claude-result"})
+        _, imported = self.call("POST", "/api/agents", {"id": "offline", "adapter": config})
+        command = {"command": imported["command"]}
+        report.write_text("model-b", encoding="utf-8")
+        _, trial = self.call("POST", "/api/agents/offline/try", command)
+        run = trial["invocation"]
+        self.assertEqual((run["agent_id"], run["operation"], run["status"]), ("offline", "run", "ok"))
+        self.assertEqual((run["requested_model"], run["reported_model"]), ("model-a", "model-b"))
+        self.assertGreaterEqual(run["duration_ms"], 0)
+        self.assertNotIn("synthetic-secret", json.dumps(trial))
+        for secret in ("AKIAABCDEFGHIJKLMNOP", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.signature"):
+            report.write_text(secret, encoding="utf-8")
+            _, trial = self.call("POST", "/api/agents/offline/try", command)
+            self.assertIsNone(trial["invocation"]["reported_model"])
+            self.assertNotIn(secret, json.dumps(trial))
+        report.unlink()
+        _, trial = self.call("POST", "/api/agents/offline/try", command)
+        self.assertEqual(trial["answer"], "I am actually Model C")
+        self.assertIsNone(trial["invocation"]["reported_model"])
+
+    def test_invocation_status_time_and_tool_evidence_are_per_process(self):
+        script = self.db.parent / "timing_tool.py"
+        started = self.db.parent / "cancel-started"
+        script.write_text(
+            "import json, sys, time\n"
+            "from pathlib import Path\n"
+            "prompt = sys.stdin.read()\n"
+            "if prompt == 'cancel':\n"
+            f"    Path({str(started)!r}).touch()\n"
+            "if prompt in ('timeout', 'cancel'): time.sleep(20)\n"
+            "if prompt == 'error': sys.exit(7)\n"
+            "if prompt == 'tool':\n"
+            "    print(json.dumps({'type':'item.completed', 'item':{'type':'command_execution',"
+            "'command':'synthetic-secret'}}))\n"
+            "print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':'answer'}}))\n"
+            "print(json.dumps({'type':'turn.completed'}))\n", encoding="utf-8")
+        config = dict(self.adapter, run=["@python", str(script)], output={"mode": "codex-events"})
+        _, imported = self.call("POST", "/api/agents", {"id": "offline", "adapter": config})
+        command = {"command": imported["command"]}
+        self.assertEqual(self.call("POST", "/api/agents/offline/try", command)[1]["status"], "ok")
+        self.assertTrue(self.call("POST", "/api/agents/offline/enable", {**command, "enabled": True})[1]["enabled"])
+        cancel = threading.Event()
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = {
+                "ok": pool.submit(self.app.ask, "offline", "tool"),
+                "error": pool.submit(self.app.ask, "offline", "error"),
+                "timeout": pool.submit(self.app.ask, "offline", "timeout", timeout=0.3),
+                "cancelled": pool.submit(self.app.ask, "offline", "cancel", cancel=cancel),
+            }
+            try:
+                deadline = time.monotonic() + 5
+                while not started.exists():
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.02)
+            finally:
+                cancel.set()
+            for status, handle in results.items():
+                response = handle.result(timeout=5)
+                invocation = response["invocation"]
+                self.assertEqual(invocation["status"], status)
+                self.assertGreaterEqual(invocation["duration_ms"], 0)
+                self.assertEqual(invocation["tool_events"], ["command_execution"] if status == "ok" else None)
+                self.assertNotIn("synthetic-secret", json.dumps(response))
+        already_cancelled = self.app.ask("offline", "cancel", cancel=cancel)
+        self.assertEqual(already_cancelled["invocation"]["status"], "cancelled")
+        self.assertIsNone(already_cancelled["invocation"]["duration_ms"])
+
     def test_run_record_after_restart_keeps_answer_without_diagnostics(self):
         diagnostic = "ticket11-synthetic-secret"
         config = dict(self.adapter, run=[
