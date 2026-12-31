@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import queue
@@ -9,6 +10,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 from bao_os import system
@@ -167,8 +169,9 @@ class InstanceTests(unittest.TestCase):
         self.folder = Path(folder.name).resolve()
         self.data = self.folder / "Bao 测试 数据"
 
-    def launch(self, data, *, graceful=False):
-        entry = ["-m", "bao_os"]
+    def launch(self, data, *options, graceful=False, entry=None):
+        if entry is None:
+            entry = ["-m", "bao_os"]
         if graceful:
             # Deliver Ctrl+C semantics over stdin without signalling the test runner's console.
             entry = ["-c", "import _thread, runpy, sys, threading\n"
@@ -177,7 +180,7 @@ class InstanceTests(unittest.TestCase):
                      "threading.Thread(target=stop, daemon=True).start()\n"
                      "runpy.run_module('bao_os', run_name='__main__')"]
         process = subprocess.Popen(
-            [sys.executable, "-B", *entry, "--data-dir", str(data), "--port", "0", "--no-browser"],
+            [sys.executable, "-B", *entry, "--data-dir", str(data), "--port", "0", "--no-browser", *options],
             cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"})
         self.addCleanup(self.reap, process, graceful)
@@ -254,6 +257,57 @@ class InstanceTests(unittest.TestCase):
         self.assertNotEqual(second.returncode, 0)
         self.ready(self.launch(self.data))
 
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_reuse_ignores_forged_records_and_another_servers_port(self):
+        url = self.ready(self.launch(self.data))
+        other = self.ready(self.launch(self.folder / "Other service"))
+        other_token = self.request(other, "/api/session")["token"]
+        record = self.data / ".instance.json"
+        for forged in ({"url": "https://example.invalid/"},
+                       {"port": urlsplit(other).port, "proof": hashlib.sha256(other_token.encode()).hexdigest()}):
+            with self.subTest(forged=forged):
+                record.write_text(json.dumps(forged), encoding="utf-8")
+                reopen = self.launch(self.data, "--reuse-instance")
+                output, error = reopen.communicate(timeout=8)
+                self.assertEqual(reopen.returncode, 0, error)
+                self.assertEqual(output.strip(), url + "/")
+
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_reuse_waits_if_first_launch_is_not_ready(self):
+        started = self.folder / "starting"
+        release = self.folder / "ready"
+        first = self.launch(self.data, entry=["-c",
+            "import time\n"
+            "from pathlib import Path\n"
+            "from bao_os import __main__ as app\n"
+            "real_server = app.make_server\n"
+            "def delayed(*args):\n"
+            f"    Path({str(started)!r}).touch()\n"
+            "    deadline = time.monotonic() + 20\n"
+            f"    while not Path({str(release)!r}).exists():\n"
+            "        if time.monotonic() >= deadline: raise TimeoutError()\n"
+            "        time.sleep(0.02)\n"
+            "    return real_server(*args)\n"
+            "app.make_server = delayed\n"
+            "app.main()\n",
+        ])
+        deadline = time.monotonic() + 5
+        while not started.exists():
+            self.assertLess(time.monotonic(), deadline, "First process never reached startup gate")
+            time.sleep(0.02)
+        timed_out = self.launch(self.data, "--reuse-instance")
+        output, error = timed_out.communicate(timeout=8)
+        self.assertEqual(output, "")
+        self.assertIn("instance is not ready", error)
+        self.assertNotEqual(timed_out.returncode, 0)
+        reopen = self.launch(self.data, "--reuse-instance")
+        with self.assertRaises(subprocess.TimeoutExpired):
+            reopen.communicate(timeout=0.5)
+        release.touch()
+        output, error = reopen.communicate(timeout=7)
+        self.assertEqual(reopen.returncode, 0, error)
+        self.assertEqual(output.strip(), self.ready(first) + "/")
+
     def request(self, url, path, *, token=None, body=None, expected=200):
         headers = {}
         if body is not None:
@@ -311,6 +365,13 @@ class InstanceTests(unittest.TestCase):
             _, error = duplicate.communicate(timeout=5)
             self.assertNotEqual(duplicate.returncode, 0)
             self.assertIn("Bao OS is already running", error)
+            if os.name == "nt":
+                reopen = self.launch(self.data, "--reuse-instance")
+                output, error = reopen.communicate(timeout=10)
+                self.assertEqual(reopen.returncode, 0, error)
+                self.assertEqual(output.strip(), url + "/")
+                self.assertEqual(self.request(url, run_path)["status"], "running")
+                self.assertEqual(self.request(url, path)["turns"][1], answer)
         finally:
             release.touch()
         deadline = time.monotonic() + 10
