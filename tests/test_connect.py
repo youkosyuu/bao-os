@@ -15,6 +15,71 @@ from bao_os.server import Application
 
 ROOT = Path(__file__).resolve().parents[1]
 
+CLAUDE_STUB = """\
+import pathlib
+import sys
+
+argv = sys.argv[1:]
+mode_file = pathlib.Path(__file__).with_name("claude_stub_mode.txt")
+mode = mode_file.read_text(encoding="utf-8").strip() if mode_file.exists() else "user-only"
+
+
+def fail(code, message):
+    sys.stderr.write(message + "\\n")
+    raise SystemExit(code)
+
+
+def source():
+    if "--setting-sources" not in argv:
+        return None, None
+    index = argv.index("--setting-sources")
+    if index + 1 >= len(argv):
+        fail(2, "missing setting source")
+    return argv[index + 1], index
+
+
+if "--version" in argv:
+    print("stub-claude 1.0")
+    raise SystemExit(0)
+
+if "auth" in argv and "status" in argv:
+    src, index = source()
+    if src is None:
+        fail(2, "missing --setting-sources")
+    if index > argv.index("auth"):
+        fail(2, "error: unknown option '--setting-sources'")
+    if src in ("project", "local") or (src and "," in src):
+        fail(2, "unsupported setting sources")
+    allowed = {None, "user"} | ({""} if mode == "isolated-ok" else set())
+    if src not in allowed:
+        fail(1, "Not logged in. Run claude auth login to authenticate.")
+    print("Logged in. fake-auth-marker-7c2e")
+    raise SystemExit(0)
+
+src, index = source()
+if src is None:
+    fail(3, "missing --setting-sources")
+if src in ("project", "local") or (src and "," in src) or src not in ("", "user"):
+    fail(2, "unsupported setting sources")
+if mode != "isolated-ok" and src == "":
+    fail(1, "Not logged in · Please run /login")
+for flag in ("--tools", "--allowedTools", "--strict-mcp-config", "--disallowedTools"):
+    if flag not in argv:
+        fail(3, "tool limits missing")
+if argv[argv.index("--disallowedTools") + 1] != "mcp__*":
+    fail(3, "mcp limits missing")
+tools = argv[argv.index("--tools") + 1]
+is_edit = "--permission-mode" in argv
+if is_edit:
+    if argv[argv.index("--permission-mode") + 1] != "acceptEdits":
+        fail(3, "edit mode missing")
+    if "Edit" not in tools or "Write" not in tools:
+        fail(3, "edit tools missing")
+elif "Edit" in tools or "Write" in tools:
+    fail(3, "write tools leaked")
+print("Stub Claude reply")
+"""
+
 
 class ConnectTests(unittest.TestCase):
     def setUp(self):
@@ -33,6 +98,26 @@ class ConnectTests(unittest.TestCase):
             if method == verb and match:
                 return handler(self.app, match, body)
         self.fail(path)
+
+    def call_on(self, app, method, path, body=None):
+        for verb, pattern, handler in connect.ROUTES:
+            match = re.fullmatch(pattern, path)
+            if method == verb and match:
+                return handler(app, match, body)
+        self.fail(path)
+
+    def claude_stub(self, mode="user-only", app=None):
+        app = app or self.app
+        stub = self.db.parent / "claude_stub.py"
+        stub.write_text(CLAUDE_STUB, encoding="utf-8")
+        (self.db.parent / "claude_stub_mode.txt").write_text(mode, encoding="utf-8")
+        base = app.adapters["claude-code"]
+        adapter = dict(base)
+        for field in ("detect", "login_check", "run", "run_edit"):
+            if field in base:
+                adapter[field] = ["@python", str(stub), *base[field][1:]]
+        app.adapters["claude-code"] = adapter
+        return adapter
 
     def test_unknown_login_requires_matching_trial(self):
         base = "/api/agents"
@@ -162,6 +247,47 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual((agents["claude-code"]["state"], agents["claude-code"]["error_code"]),
                          ("error", "DETECT_TIMEOUT"))
         self.assertEqual((agents["echo"]["state"], agents["echo"]["error_code"]), ("ready", None))
+
+    def test_default_claude_scan_checks_isolated_auth_and_reports_login(self):
+        base = "/api/agents"
+        self.claude_stub("user-only")
+        status, snapshot = self.call("GET", base + "/claude-code/status")
+        self.assertEqual(status, 200)
+        self.assertEqual(snapshot["login_check"]["status"], "error")
+        code, listing = self.call("POST", base + "/scan", {})
+        self.assertEqual(code, 200)
+        claude = {item["id"]: item for item in listing["agents"]}["claude-code"]
+        self.assertEqual((claude["state"], claude["error_code"]), ("login", "AUTH_REQUIRED"))
+        for command in (claude["command"], claude["edit_command"]):
+            index = command.index("--setting-sources")
+            self.assertEqual(command[index + 1], "")
+            self.assertNotIn("project", command)
+            self.assertNotIn("local", command)
+
+    def test_isolated_authenticated_claude_can_try_chat_and_edit_with_tool_limits(self):
+        base = "/api/agents"
+        self.claude_stub("isolated-ok")
+        status, snapshot = self.call("GET", base + "/claude-code/status")
+        self.assertEqual((status, snapshot["login_check"]["status"]), (200, "ok"))
+        code, listing = self.call("POST", base + "/scan", {})
+        self.assertEqual(code, 200)
+        claude = {item["id"]: item for item in listing["agents"]}["claude-code"]
+        self.assertEqual(claude["error_code"], None)
+        for command in (claude["command"], claude["edit_command"]):
+            index = command.index("--setting-sources")
+            self.assertEqual(command[index + 1], "")
+        status, result = self.call("POST", base + "/claude-code/try", dict(command=claude["command"]))
+        self.assertEqual((status, result["status"], result["answer"].strip()),
+                         (200, "ok", "Stub Claude reply"))
+        enabled = self.call("POST", base + "/claude-code/enable",
+                            dict(enabled=True, command=claude["command"],
+                                 edit_command=claude["edit_command"]))
+        self.assertEqual(enabled[0], 200)
+        self.assertEqual(self.app.ask("claude-code", "hello")["answer"].strip(), "Stub Claude reply")
+        edit_dir = self.db.parent / "edit"
+        edit_dir.mkdir()
+        self.assertEqual(self.app.ask("claude-code", "change a file", cwd=edit_dir, edit=True)["answer"].strip(),
+                         "Stub Claude reply")
 
     def test_scan_separates_missing_program_from_failed_detection(self):
         missing = dict(self.app.adapters["echo"], name="Missing probe",
@@ -1134,6 +1260,259 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual(errors, [])
         item = {i["id"]: i for i in self.call("GET", base)[1]["agents"]}["reconfig"]
         self.assertEqual((item["state"], item["error_code"], item["enabled"]), ("ready", None, False))
+
+    def test_switching_claude_settings_invalidates_old_approval_and_survives_restart(self):
+        base = "/api/agents"
+        self.claude_stub("isolated-ok")
+        status, listing = self.call("GET", base)
+        initial = {i["id"]: i for i in listing["agents"]}
+        self.assertEqual(initial["claude-code"]["settings_mode"], "isolated")
+        self.assertNotIn("settings_mode", initial["codex"])
+        status, listing = self.call("POST", base + "/scan", {})
+        self.assertEqual(status, 200)
+        claude = {i["id"]: i for i in listing["agents"]}["claude-code"]
+        self.assertEqual(claude["state"], "unverified")
+        old_command, old_edit = claude["command"], claude["edit_command"]
+        status, result = self.call("POST", base + "/claude-code/try", dict(command=old_command))
+        self.assertEqual((status, result["status"], result["answer"].strip()),
+                         (200, "ok", "Stub Claude reply"))
+        status, enabled = self.call("POST", base + "/claude-code/enable",
+                                    dict(enabled=True, command=old_command, edit_command=old_edit))
+        self.assertEqual((status, enabled["enabled"], enabled["approved"]), (200, True, True))
+        self.assertIn("claude-code", connect.enabled(self.app))
+
+        status, switched = self.call("POST", base + "/claude-code/settings", dict(settings_mode="user"))
+        self.assertEqual(status, 200)
+        self.assertEqual((switched["settings_mode"], switched["state"], switched["enabled"], switched["approved"]),
+                         ("user", "unchecked", False, False))
+        new_command, new_edit = switched["command"], switched["edit_command"]
+        self.assertNotEqual(new_command, old_command)
+        for command in (new_command, new_edit):
+            self.assertEqual(command[command.index("--setting-sources") + 1], "user")
+            self.assertNotIn("project", command)
+            self.assertNotIn("local", command)
+        self.assertNotIn("claude-code", connect.enabled(self.app))
+        self.assertEqual(self.call("POST", base + "/claude-code/try", dict(command=old_command))[0], 409)
+        self.assertEqual(self.call("POST", base + "/claude-code/enable",
+                                   dict(enabled=True, command=old_command, edit_command=old_edit))[0], 409)
+
+        second = Application(ROOT, self.db)
+        self.addCleanup(second.close)
+        self.claude_stub("isolated-ok", second)
+        status, listing = self.call_on(second, "GET", base)
+        claude2 = {i["id"]: i for i in listing["agents"]}["claude-code"]
+        self.assertEqual((claude2["settings_mode"], claude2["state"], claude2["enabled"], claude2["approved"]),
+                         ("user", "unchecked", False, False))
+        self.assertEqual((claude2["command"], claude2["edit_command"]), (new_command, new_edit))
+        self.assertEqual(self.call_on(second, "POST", base + "/claude-code/try", dict(command=old_command))[0], 409)
+        self.assertEqual(self.call_on(second, "POST", base + "/claude-code/enable",
+                                      dict(enabled=True, command=new_command, edit_command=new_edit))[0], 409)
+        status, listing = self.call_on(second, "POST", base + "/scan", {})
+        self.assertEqual(status, 200)
+        claude2 = {i["id"]: i for i in listing["agents"]}["claude-code"]
+        self.assertEqual((claude2["state"], claude2["enabled"], claude2["approved"]),
+                         ("unverified", False, False))
+        self.assertEqual(self.call_on(second, "POST", base + "/claude-code/enable",
+                                      dict(enabled=True, command=new_command, edit_command=new_edit))[0], 409)
+        status, result = self.call_on(second, "POST", base + "/claude-code/try", dict(command=new_command))
+        self.assertEqual((status, result["status"], result["answer"].strip()),
+                         (200, "ok", "Stub Claude reply"))
+        claude2 = {i["id"]: i for i in self.call_on(second, "GET", base)[1]["agents"]}["claude-code"]
+        self.assertEqual((claude2["state"], claude2["enabled"], claude2["approved"]), ("ready", False, False))
+        status, enabled2 = self.call_on(second, "POST", base + "/claude-code/enable",
+                                        dict(enabled=True, command=new_command, edit_command=new_edit))
+        self.assertEqual((status, enabled2["enabled"], enabled2["approved"]), (200, True, True))
+        self.assertIn("claude-code", connect.enabled(second))
+
+        status, back = self.call_on(second, "POST", base + "/claude-code/settings", dict(settings_mode="isolated"))
+        self.assertEqual((status, back["settings_mode"], back["state"], back["enabled"], back["approved"]),
+                         (200, "isolated", "unchecked", False, False))
+        self.assertEqual(self.call_on(second, "POST", base + "/claude-code/try",
+                                      dict(command=new_command))[0], 409)
+
+    def test_user_mode_uses_user_settings_for_scan_try_chat_and_edit(self):
+        base = "/api/agents"
+        self.claude_stub("user-only")
+        before = {i["id"]: i for i in self.call("GET", base)[1]["agents"]}
+        status, changed = self.call("POST", base + "/claude-code/settings", dict(settings_mode="user"))
+        self.assertEqual((status, changed["settings_mode"], changed["state"]), (200, "user", "unchecked"))
+        for command in (changed["command"], changed["edit_command"]):
+            self.assertEqual(command[command.index("--setting-sources") + 1], "user")
+            self.assertNotIn("project", command)
+            self.assertNotIn("local", command)
+        status, snapshot = self.call("GET", base + "/claude-code/status")
+        self.assertEqual((status, snapshot["login_check"]["status"]), (200, "ok"))
+        status, listing = self.call("POST", base + "/scan", {})
+        self.assertEqual(status, 200)
+        claude = {i["id"]: i for i in listing["agents"]}["claude-code"]
+        self.assertEqual((claude["state"], claude["enabled"]), ("unverified", False))
+        status, result = self.call("POST", base + "/claude-code/try", dict(command=changed["command"]))
+        self.assertEqual((status, result["status"], result["answer"].strip()),
+                         (200, "ok", "Stub Claude reply"))
+        status, enabled = self.call("POST", base + "/claude-code/enable",
+                                    dict(enabled=True, command=changed["command"],
+                                         edit_command=changed["edit_command"]))
+        self.assertEqual((status, enabled["enabled"]), (200, True))
+        self.assertEqual(self.app.ask("claude-code", "hello")["answer"].strip(), "Stub Claude reply")
+        edit_dir = self.db.parent / "user-edit"
+        edit_dir.mkdir()
+        self.assertEqual(self.app.ask("claude-code", "change a file", cwd=edit_dir, edit=True)["answer"].strip(),
+                         "Stub Claude reply")
+        after = {i["id"]: i for i in self.call("GET", base)[1]["agents"]}
+        for key in ("codex", "agy", "echo", "organize"):
+            self.assertEqual(after[key]["command"], before[key]["command"])
+            self.assertEqual(after[key]["edit_command"], before[key]["edit_command"])
+            self.assertNotIn("settings_mode", after[key])
+        with self.assertRaises(ValueError):
+            self.call("POST", base + "/codex/settings", dict(settings_mode="user"))
+        marker = "fake-auth-marker-7c2e"
+        self.assertNotIn(marker, json.dumps(after, ensure_ascii=False))
+        connection = sqlite3.connect(self.db)
+        try:
+            rows = connection.execute("SELECT * FROM agent_state").fetchall()
+            runs = connection.execute("SELECT * FROM runs").fetchall()
+        finally:
+            connection.close()
+        self.assertNotIn(marker, json.dumps(rows, ensure_ascii=False))
+        self.assertNotIn(marker, json.dumps(runs, ensure_ascii=False))
+
+    def test_settings_validation_same_mode_and_old_database_default(self):
+        base = "/api/agents"
+        self.claude_stub("isolated-ok")
+        self.call("POST", base + "/scan", {})
+        claude = {i["id"]: i for i in self.call("GET", base)[1]["agents"]}["claude-code"]
+        self.call("POST", base + "/claude-code/try", dict(command=claude["command"]))
+        status, enabled = self.call("POST", base + "/claude-code/enable",
+                                    dict(enabled=True, command=claude["command"],
+                                         edit_command=claude["edit_command"]))
+        self.assertEqual((status, enabled["enabled"], enabled["state"]), (200, True, "ready"))
+        for body in ({}, {"settings_mode": "project"}, {"settings_mode": "local"}, {"settings_mode": None}):
+            with self.subTest(body):
+                with self.assertRaises(ValueError):
+                    self.call("POST", base + "/claude-code/settings", body)
+        status, same = self.call("POST", base + "/claude-code/settings", dict(settings_mode="isolated"))
+        self.assertEqual((status, same["state"], same["enabled"], same["approved"]),
+                         (200, "ready", True, True))
+
+        folder = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"))
+        self.addCleanup(folder.cleanup)
+        db_path = Path(folder.name) / "legacy.sqlite3"
+        connection = sqlite3.connect(db_path)
+        connection.execute("""CREATE TABLE agent_state (
+            agent_id TEXT PRIMARY KEY,
+            enabled INTEGER NOT NULL DEFAULT 0,
+            approved_command TEXT,
+            state TEXT NOT NULL DEFAULT 'unchecked',
+            checked_at TEXT,
+            tried_ok INTEGER NOT NULL DEFAULT 0,
+            tried_command TEXT,
+            error_code TEXT,
+            blocking_code TEXT
+        )""")
+        connection.commit()
+        connection.close()
+        upgraded = Application(ROOT, db_path)
+        self.addCleanup(upgraded.close)
+        status, listing = self.call_on(upgraded, "GET", base)
+        self.assertEqual(status, 200)
+        legacy = {i["id"]: i for i in listing["agents"]}["claude-code"]
+        self.assertEqual(legacy["settings_mode"], "isolated")
+        status, changed = self.call_on(upgraded, "POST", base + "/claude-code/settings",
+                                       dict(settings_mode="user"))
+        self.assertEqual((status, changed["settings_mode"]), (200, "user"))
+
+    def test_claude_switch_before_launch_cannot_redirect_trial_or_chat(self):
+        self.claude_stub("isolated-ok")
+        base = "/api/agents/claude-code"
+        mkdir = Path.mkdir
+
+        def switch_before_launch(path, *args, **kwargs):
+            if path == self.app.data_dir / "chat":
+                self.call("POST", base + "/settings", {"settings_mode": "user"})
+            return mkdir(path, *args, **kwargs)
+
+        for operation in ("trial", "chat"):
+            with self.subTest(operation):
+                _, agent = self.call("POST", base + "/settings", {"settings_mode": "isolated"})
+                request = {"command": agent["command"]}
+                if operation == "chat":
+                    self.assertEqual(self.call("POST", base + "/try", request)[1]["status"], "ok")
+                    self.assertEqual(self.call("POST", base + "/enable", dict(
+                        request, enabled=True, edit_command=agent["edit_command"]))[0], 200)
+                with patch.object(Path, "mkdir", switch_before_launch):
+                    if operation == "trial":
+                        status, response = self.call("POST", base + "/try", request)
+                        self.assertEqual(status, 409)
+                        self.assertNotIn("answer", response)
+                    else:
+                        result = self.app.ask("claude-code", "hello")
+                        self.assertEqual(result["status"], "unavailable")
+                        self.assertIsNone(result["answer"])
+
+    def test_late_results_from_previous_settings_mode_are_discarded(self):
+        base = "/api/agents"
+        self.claude_stub("isolated-ok")
+        status, changed = self.call("POST", base + "/claude-code/settings", dict(settings_mode="user"))
+        self.assertEqual(status, 200)
+        started, release = threading.Event(), threading.Event()
+
+        def fake_run(adapter, operation, **options):
+            if adapter.get("name") == "Claude Code" and operation == "detect":
+                started.set()
+                self.assertTrue(release.wait(5), "scan release timed out")
+            if operation == "quota":
+                return {"status": "unavailable", "answer": None, "stdout": "", "stderr": "",
+                        "returncode": None, "error": None, "launch_error": None, "error_code": None}
+            return {"status": "ok", "answer": None, "stdout": "", "stderr": "", "returncode": 0,
+                    "error": None, "launch_error": None, "error_code": None}
+
+        errors = []
+        with patch.object(connect, "run_agent", side_effect=fake_run):
+            thread = threading.Thread(target=lambda: self._scan_catching(errors))
+            thread.start()
+            try:
+                self.assertTrue(started.wait(5), "old scan did not start")
+                status, back = self.call("POST", base + "/claude-code/settings",
+                                         dict(settings_mode="isolated"))
+                self.assertEqual((status, back["settings_mode"], back["state"]), (200, "isolated", "unchecked"))
+            finally:
+                release.set()
+                thread.join(5)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+        item = {i["id"]: i for i in self.call("GET", base)[1]["agents"]}["claude-code"]
+        self.assertEqual((item["settings_mode"], item["state"], item["enabled"], item["approved"]),
+                         ("isolated", "unchecked", False, False))
+
+        status, changed = self.call("POST", base + "/claude-code/settings", dict(settings_mode="user"))
+        self.assertEqual(status, 200)
+        user_command = changed["command"]
+        started2, release2 = threading.Event(), threading.Event()
+
+        def blocking_run(adapter, operation, **options):
+            started2.set()
+            self.assertTrue(release2.wait(5), "trial release timed out")
+            return {"status": "ok", "answer": "late reply", "stdout": "late reply", "stderr": "",
+                    "returncode": 0, "error": None, "launch_error": None, "error_code": None}
+
+        with patch.object(connect, "run_agent", side_effect=blocking_run), ThreadPoolExecutor(1) as pool:
+            trial = pool.submit(self.call, "POST", base + "/claude-code/try", dict(command=user_command))
+            try:
+                self.assertTrue(started2.wait(5), "old trial did not start")
+                status, back = self.call("POST", base + "/claude-code/settings",
+                                         dict(settings_mode="isolated"))
+                self.assertEqual((status, back["settings_mode"], back["state"]), (200, "isolated", "unchecked"))
+            finally:
+                release2.set()
+            status, response = trial.result(timeout=5)
+            self.assertEqual(status, 409)
+            self.assertNotIn("answer", response)
+        item = {i["id"]: i for i in self.call("GET", base)[1]["agents"]}["claude-code"]
+        self.assertEqual((item["settings_mode"], item["state"], item["enabled"], item["approved"]),
+                         ("isolated", "unchecked", False, False))
+        self.assertEqual(self.call("POST", base + "/claude-code/enable",
+                                   dict(enabled=True, command=item["command"],
+                                        edit_command=item["edit_command"]))[0], 409)
 
     def _scan_catching(self, errors):
         try:

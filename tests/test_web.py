@@ -152,11 +152,44 @@ class WebTests(unittest.TestCase):
         self.assertRegex(text, r"usable\s*=\s*[^;]*error")
         self.assertEqual(len(re.findall(r'agent\.state === "login" \? official\(', text)), 1)
 
+    def test_claude_settings_dialog_explains_scope_hooks_and_reconfirmation(self):
+        text = (WEB / "connect.js").read_text("utf-8")
+        for zh, en in [
+            ("配置来源：隔离（默认）", "Settings source: isolated (default)"),
+            ("配置来源：仅用户配置", "Settings source: user only"),
+            ("更改配置来源", "Change settings source"),
+            ("Claude 配置来源", "Claude settings source"),
+            ("隔离（默认）", "Isolated (default)"),
+            ("不加载用户、项目或本地设置。已有环境变量仍可能生效。",
+             "Skips user, project and local settings. Existing environment variables may still apply."),
+            ("仅用户配置", "User settings only"),
+            ("只加载你的用户级设置（~/.claude/settings.json）；不加载项目或本地 .claude 配置，也不会自动扩展。",
+             "Loads only your user-level settings (~/.claude/settings.json); project and local .claude configuration stay off."),
+            ("提醒：用户配置可能包含 Hooks，它们会在 Claude 运行时执行命令。只选择你信任的配置。",
+             "Warning: user settings may contain Hooks that run commands when Claude runs. Only use settings you trust."),
+            ("切换后旧命令确认和试问失效；需要重新扫描、确认新命令并试问成功后再启用。",
+             "Switching invalidates previous command approval and trial; scan again, confirm the new command, and pass a new trial before enabling."),
+            ("确认更改", "Apply change"),
+        ]:
+            with self.subTest(zh):
+                self.assertIn(f'tr("{zh}", "{en}")', text)
+        self.assertRegex(text, r'agent\.settings_mode\s*\?\s*`<p[^`]*data-agent-action="settings"')
+        self.assertIn('name="settingsMode" value="isolated"', text)
+        self.assertIn('name="settingsMode" value="user"', text)
+        self.assertRegex(text, r'agent\.settings_mode === "isolated" \? "checked"')
+        self.assertRegex(text, r'agent\.settings_mode === "user" \? "checked"')
+        self.assertIn("box.returnValue === \"ok\"", text)
+        self.assertIn("chosen !== agent.settings_mode ? chosen : null", text)
+        self.assertIn("api(`agents/${agent.id}/settings`, { settings_mode: mode })", text)
+        self.assertIn("delete tried[agent.id]", text)
+        self.assertIn('data-agent-action="settings"', text)
+
     def test_every_call_of_the_page_has_a_route(self):
         routes = [(verb, re.compile(pattern)) for module in server.MODULES for verb, pattern, _ in module.ROUTES]
         for verb, path in [
             ("GET", "agents"), ("POST", "agents"), ("POST", "agents/scan"), ("POST", "agents/codex/try"),
-            ("POST", "agents/codex/enable"), ("POST", "agents/codex/delete"), ("GET", "agents/codex/export"),
+            ("POST", "agents/codex/enable"), ("POST", "agents/claude-code/settings"),
+            ("POST", "agents/codex/delete"), ("GET", "agents/codex/export"),
             ("GET", "discussions"), ("POST", "discussions"), ("GET", "discussions/1"), ("POST", "discussions/1/follow-up"),
             ("POST", "discussions/1/stop"), ("POST", "discussions/1/resume"), ("POST", "discussions/1/skip"),
             ("GET", "plans"), ("POST", "plans"), ("GET", "plans/1"), ("POST", "plans/1/start"), ("POST", "plans/1/stop"),

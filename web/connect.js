@@ -28,6 +28,9 @@ const errorHints = {
 const errorHint = code => errorHints[code] || (code ? tr("检测遇到未知问题，可以再扫描一次。", "The check hit an unknown problem. Scan again.") : "");
 const failureHint = code => errorHints[code] || (code ? tr("这次请求没有成功，请稍后重试。", "This request did not succeed. Try again later.") : tr("没有收到有效答复", "No usable answer arrived"));
 const retryNote = seconds => Number.isFinite(seconds) ? tr(`（约 ${seconds} 秒后可重试）`, ` (try again in about ${seconds}s)`) : "";
+const settingsSourceLabel = mode => mode === "user"
+  ? tr("配置来源：仅用户配置", "Settings source: user only")
+  : tr("配置来源：隔离（默认）", "Settings source: isolated (default)");
 const stateOrder = { ready: 1, login: 2, unverified: 3, unchecked: 4, error: 5, missing: 6 };
 const abilities = { chat: tr("聊天", "Chat"), edit_files: tr("改文件", "Files"), web: tr("上网", "Web"), draw: tr("画图", "Pictures") };
 const commandLine = argv => !argv ? tr("没找到这个程序", "Program not found") : argv.map(part => /^[\w@%+=:,./-]+$/.test(part) ? part : `'${part.replaceAll("'", `'\\''`)}'`).join(" ");
@@ -49,6 +52,8 @@ function agentRow(agent) {
   return `<div class="record-row rt-topic-row agent-row" data-agent="${esc(agent.id)}">${avatar(agent.id)}<div class="rt-topic-main">
     <span class="rt-topic-line"><strong>${esc(demoNames[agent.id] || agent.name)}</strong><span class="rt-topic-status" data-tone="${tone}">${label}</span></span>
     <span class="rt-topic-note">${esc(note)}</span>
+    ${agent.settings_mode ? `<p class="rt-topic-note agent-settings-note"><span>${esc(settingsSourceLabel(agent.settings_mode))}</span>
+      <button type="button" class="btn sm" data-agent-action="settings">${tr("更改配置来源", "Change settings source")}</button></p>` : ""}
     ${issue ? `<p class="agent-tried" role="status">${esc(issue)}</p>` : ""}
     ${tried[agent.id] ? `<p class="agent-tried" role="status">${esc(tried[agent.id])}</p>` : ""}
     <details><summary>${tr("命令和说明", "Command and links")}</summary>${commandBlock(agent)}
@@ -87,6 +92,34 @@ function confirmCommands(title, agent, ok) {
   });
 }
 
+function chooseSettings(agent) {
+  return new Promise(resolve => {
+    const box = document.createElement("dialog");
+    box.className = "modal-card ask-dialog";
+    box.setAttribute("aria-label", tr("Claude 配置来源", "Claude settings source"));
+    box.innerHTML = `<form method="dialog"><h3>${tr("Claude 配置来源", "Claude settings source")}</h3>
+      <p class="muted">${tr("选择 Bao OS 调用 Claude 时加载哪些设置。", "Choose which settings Bao OS loads when it runs Claude.")}</p>
+      <div class="settings-fields agent-setting-choices">
+        <label><span><input type="radio" name="settingsMode" value="isolated" ${agent.settings_mode === "isolated" ? "checked" : ""}> <strong>${tr("隔离（默认）", "Isolated (default)")}</strong></span>
+          <span class="muted">${tr("不加载用户、项目或本地设置。已有环境变量仍可能生效。", "Skips user, project and local settings. Existing environment variables may still apply.")}</span></label>
+        <label><span><input type="radio" name="settingsMode" value="user" ${agent.settings_mode === "user" ? "checked" : ""}> <strong>${tr("仅用户配置", "User settings only")}</strong></span>
+          <span class="muted">${tr("只加载你的用户级设置（~/.claude/settings.json）；不加载项目或本地 .claude 配置，也不会自动扩展。", "Loads only your user-level settings (~/.claude/settings.json); project and local .claude configuration stay off.")}</span></label>
+      </div>
+      <p class="plan-risk">${tr("提醒：用户配置可能包含 Hooks，它们会在 Claude 运行时执行命令。只选择你信任的配置。", "Warning: user settings may contain Hooks that run commands when Claude runs. Only use settings you trust.")}</p>
+      <p class="muted">${tr("切换后旧命令确认和试问失效；需要重新扫描、确认新命令并试问成功后再启用。", "Switching invalidates previous command approval and trial; scan again, confirm the new command, and pass a new trial before enabling.")}</p>
+      <div class="record-actions"><button class="btn" value="">${tr("取消", "Cancel")}</button>
+      <button class="btn primary" value="ok">${tr("确认更改", "Apply change")}</button></div></form>`;
+    box.addEventListener("close", () => {
+      const chosen = box.returnValue === "ok" ? box.querySelector('input[name="settingsMode"]:checked')?.value : null;
+      box.remove();
+      resolve(chosen && chosen !== agent.settings_mode ? chosen : null);
+    });
+    document.body.append(box);
+    box.showModal();
+    box.querySelector("[value=ok]").focus();
+  });
+}
+
 // Asks the greeting after the commands were confirmed. A good answer is what makes a tool "ready".
 async function askGreeting(agent) {
   showToast(tr("正在等它回答…", "Waiting for its answer…"), 60000);
@@ -114,6 +147,15 @@ const agentActions = {
     showToast(tr("已启用", "In use"));
   },
   async off(agent) { await api(`agents/${agent.id}/enable`, { enabled: false, command: agent.command }); },
+  async settings(agent) {
+    const mode = await chooseSettings(agent);
+    if (!mode) return;
+    showToast(tr("正在切换配置来源并重新检测…", "Switching settings source and checking again…"), 60000);
+    await api(`agents/${agent.id}/settings`, { settings_mode: mode });
+    delete tried[agent.id];
+    await scan();
+    showToast(tr("已切换。请确认新命令并试问，再启用。", "Switched. Confirm the new command and try it before enabling."), 5000);
+  },
   async remove(agent) {
     if (await window.POS_ASK({ title: tr(`删除 ${agent.name}？`, `Remove ${agent.name}?`), ok: tr("删除", "Remove"), danger: true })) await api(`agents/${agent.id}/delete`, {});
   },

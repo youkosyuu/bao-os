@@ -85,11 +85,11 @@ Host、Origin 或写令牌校验失败为 403。取消与自然结束可能同�
 
 ## 接入 AI
 
-表 `agent_state`：agent_id TEXT 主键，enabled INTEGER，approved_command TEXT（用户确认过的 run 命令，JSON），state TEXT，checked_at TEXT，tried_ok INTEGER，error_code TEXT 可空（最近一次探测的错误码，成功验证后清空），blocking_code TEXT 可空（已确认的持续阻塞原因，取值 AUTH_REQUIRED 或 QUOTA_EXHAUSTED）。旧库缺少 error_code 或 blocking_code 时在接入模块启动时用 `ALTER TABLE ... ADD COLUMN` 幂等补齐，保留原字段与历史记录；补 blocking_code 时把已有 `state='login'` 且 `error_code='AUTH_REQUIRED'` 的行视为已知认证失败，写入 blocking_code=AUTH_REQUIRED。用户自己加的接入文件放 `<数据目录>/agents/<id>.json`，格式与自带的相同，ID 不得与自带的重复。
+表 `agent_state`：agent_id TEXT 主键，enabled INTEGER，approved_command TEXT（用户确认过的 run 命令，JSON），state TEXT，checked_at TEXT，tried_ok INTEGER，error_code TEXT 可空（最近一次探测的错误码，成功验证后清空），blocking_code TEXT 可空（已确认的持续阻塞原因，取值 AUTH_REQUIRED 或 QUOTA_EXHAUSTED），settings_mode TEXT NOT NULL DEFAULT 'isolated'（仅 Claude Code 使用，取值 isolated 或 user）。旧库缺少 error_code、blocking_code 或 settings_mode 时在接入模块启动时用 `ALTER TABLE ... ADD COLUMN` 幂等补齐，保留原字段与历史记录；补 blocking_code 时把已有 `state='login'` 且 `error_code='AUTH_REQUIRED'` 的行视为已知认证失败，写入 blocking_code=AUTH_REQUIRED；补 settings_mode 时旧行默认 isolated。用户自己加的接入文件放 `<数据目录>/agents/<id>.json`，格式与自带的相同，ID 不得与自带的重复。
 
 接入文件另加三个可选字段：`locations`（可执行文件的常见绝对路径，`~` 可用；先找 PATH，再找 `~/.local/bin`、`/opt/homebrew/bin`、`/usr/local/bin`，最后找这里；Windows 上中间两处换成 `~/AppData/Roaming/npm`，差异都在 `bao_os/system.py`。有的工具装在桌面软件的包里，PATH 里没有，也必须找得到）；`quota_output`（对象，remaining 和 resets_at 是额度命令 JSON 输出里的字段路径，remaining 为剩余百分比）；`tested`（对象，date 和 note，没实测就不写）。
 
-一个 AI 的对象 `Agent`：id、name、builtin、capabilities、install_url、login_url、command（完整 run 命令 argv）、tested、state（`unchecked`、`missing`、`login`、`unverified`、`ready`、`error`）、error_code（可空字符串，取值见下）、enabled、approved、quota（`{"remaining": 数字或 null, "resets_at": 文字或 null}`）。两个演示 AI 默认启用，其他默认不启用。
+一个 AI 的对象 `Agent`：id、name、builtin、capabilities、install_url、login_url、command（完整 run 命令 argv）、tested、state（`unchecked`、`missing`、`login`、`unverified`、`ready`、`error`）、error_code（可空字符串，取值见下）、enabled、approved、quota（`{"remaining": 数字或 null, "resets_at": 文字或 null}`）。Claude Code 额外带 `settings_mode`（`isolated` 或 `user`）。两个演示 AI 默认启用，其他默认不启用。
 
 扫描分类（POST /api/agents/scan）：只按可核对证据归类，不凭普通非零退出码猜测登录或额度。程序定位不到（启动 FileNotFoundError）为 `missing` + `CLI_NOT_FOUND`；启动 PermissionError 为 `error` + `CLI_PERMISSION_DENIED`；其余启动失败为 `error` + `CLI_LAUNCH_FAILED`；检测超时为 `DETECT_TIMEOUT`，检测非零退出或其他检测错误为 `DETECT_FAILED`；认证检查自身超时、非零退出或无法完成时为 `AUTH_CHECK_FAILED`（无显式认证缺失证据时不归为 `login`）。`CLI_*`、不认识的错误等硬失败直接记为对应状态；`DETECT_TIMEOUT`、`DETECT_FAILED`、`AUTH_CHECK_FAILED` 遇到此前已有可靠结论（`ready` 或 `login`）时保留原状态，只把本次错误码写入 `error_code` 并更新 `checked_at`。后续扫描成功会清空 `error_code`。未知错误保守归类并在界面按错误码显示脱敏提示。
 
@@ -104,6 +104,7 @@ Host、Origin 或写令牌校验失败为 403。取消与自然结束可能同�
 | POST /api/agents/scan | `{}` | 同上，重新扫描，各家同时查，最多等 20 秒 |
 | POST /api/agents/{id}/try | `{"command": argv}` | `{"status","answer","error","stdout","stderr","seconds"}`。command 与当前命令不同则 409 |
 | POST /api/agents/{id}/enable | `{"enabled": 布尔, "command": argv}` | Agent。启用时 command 必须等于当前命令，不同则 409；命令以后有变化就自动停用 |
+| POST /api/agents/{id}/settings | `{"settings_mode": "isolated"\|"user"}` | Agent。仅 Claude Code 支持，其他接入或不支持的取值返回 400；相同模式不改变任何记录 |
 | POST /api/agents | `{"id", "adapter"}` | 201 和 Agent，未启用。添加和导入都走这里 |
 | GET /api/agents/{id}/export | | File，内容 `{"id","adapter"}` |
 | POST /api/agents/{id}/delete | `{}` | `{"ok": true}`，自带的不能删，400 |
@@ -111,6 +112,12 @@ Host、Origin 或写令牌校验失败为 403。取消与自然结束可能同�
 花费：软件不判断用户的订阅，也不因此拦住试问或启用。可能另外收费的接入写可选字段 `cost_note`（一句话：什么情况会另外收费、在哪里关掉），Agent 对象带上它，界面在试一下和启用之前显示。原版工具有「不用付费额度」的开关时，直接写进命令，例如 agy 的 `--settings {"useG1Credits":false}`。
 
 改文件：`run` 用于回答问题，只读。能改文件的接入另写可选字段 `run_edit`，格式同 `run`，只允许在当前文件夹里写，例如 codex 的 `exec --sandbox workspace-write`。没有 `run_edit` 时 `capabilities.edit_files` 必须为 false。Agent 对象另带 `edit_command`（没有则为 null），启用时请求体也要带 `edit_command` 并与当前相同，两条命令一起确认、一起存进 approved_command。`app.ask(..., edit=True)` 用 `run_edit`，干活模块派需要 `edit_files` 的卡时用它，cwd 是该卡的文件夹；其他提问一律不传。
+
+Claude 配置来源：内置 `agents/claude-code.json` 保持默认隔离。`--setting-sources` 是全局参数，放在 `auth` 子命令之前；隔离模式传一个空参数 `""`，用户模式传 `user`。提问与编辑始终同时带 `--setting-sources`、`--strict-mcp-config` 和原有的工具限制，只把来源在空值与 `user` 之间切换，不自动加入 `project` 或 `local`。登录检查、试问、聊天和编辑都由同一份有效接入派生；`detect` 仍只检查版本。有效接入的 `login_check`、`run`、`run_edit` 中来源值随模式变化，命令预览、授权比较、试问记录和实际执行都使用有效接入；其他 CLI 的配置和命令不受影响。选择保存在当前数据目录的数据库，不修改全局设置、内置文件或 CC Switch 数据库，也不保存或复制认证信息。
+
+Claude 扫描与验证：隔离模式下 `login_check` 按空来源执行，缺少隔离认证时按明确认证失败归为 `login` + `AUTH_REQUIRED`；其他明文或结构化认证证据沿用同一判定。认证检查通过时，Claude 仍需当前有效命令匹配的成功试问记录才记为 `ready`，否则为 `unverified`。启用 Claude 时除确认当前有效 run 与 edit 命令外，还要求存在匹配当前命令的成功试问，否则 409。用户模式或切回隔离都执行同一规则。
+
+切换配置来源：`POST /api/agents/{id}/settings` 收到不同于当前值的模式时，在同一事务清空 `enabled`、`approved_command`、`tried_ok`、`tried_command`、`blocking_code`、`error_code`、`checked_at`，状态回到 `unchecked`，使旧模式的成功记录、命令授权和试问不能用于新模式；同时递增该接入的内存代次，旧模式迟到的扫描和试问结果按并发与时效规则丢弃。切换后用户重新扫描、确认新命令并试问成功后才能再次启用；重启后保留新模式。界面设置弹窗默认显示隔离模式，说明用户模式只加载用户级配置并提醒用户级配置可能包含 Hooks；取消不提交更改。
 
 函数：`connect.enabled(app, capability="chat")` 返回能用且启用的 ID 列表；`connect.quota(app, agent_id)` 返回 quota 对象，结果缓存 5 分钟，查不到两项都是 None；`connect.exhausted(result)` 看一次运行结果是不是额度用完。
 
