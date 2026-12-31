@@ -41,7 +41,9 @@ function agentRow(agent) {
   const metric = quotaMetric(agent);
   const note = [Object.entries(agent.capabilities).filter(([, on]) => on).map(([key]) => abilities[key]).join("、"),
     metric.value === null ? "" : `${tr("剩", "left")} ${metric.text}`,
-    agent.tested ? tr("在 macOS 上实测过", "Tested on macOS") + " " + (agent.tested.date || "") : isDemo(agent.id) ? tr("演示用，不联网", "Demo, stays offline") : tr("还没实测", "Not tested yet")].filter(Boolean).join(" · ");
+    isDemo(agent.id) ? tr("演示用，不联网", "Demo, stays offline") : "",
+    agent.state === "unverified" ? tr("点击“试一下”验证当前命令。", "Choose Try to verify the current command.") : ""
+  ].filter(Boolean).join(" · ");
   const usable = agent.state === "ready" || agent.state === "login" || agent.state === "unverified"
     || agent.state === "error";
   return `<div class="record-row rt-topic-row agent-row" data-agent="${esc(agent.id)}">${avatar(agent.id)}<div class="rt-topic-main">
@@ -50,6 +52,7 @@ function agentRow(agent) {
     ${issue ? `<p class="agent-tried" role="status">${esc(issue)}</p>` : ""}
     ${tried[agent.id] ? `<p class="agent-tried" role="status">${esc(tried[agent.id])}</p>` : ""}
     <details><summary>${tr("命令和说明", "Command and links")}</summary>${commandBlock(agent)}
+      ${agent.tested?.date ? `<p class="muted">${tr("接入文件实测记录", "Adapter test record")} · ${esc(agent.tested.date)}</p>` : ""}
       <div class="plan-controls">${official(tr("安装说明", "How to install"), agent.install_url)}${official(tr("登录说明", "How to sign in"), agent.login_url)}
         <a class="btn sm" download href="/api/agents/${esc(agent.id)}/export">${tr("导出", "Export")}</a>
         ${agent.builtin ? "" : `<button type="button" class="btn sm" data-agent-action="remove">${tr("删除", "Remove")}</button>`}</div></details></div>
