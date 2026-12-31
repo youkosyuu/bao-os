@@ -12,6 +12,7 @@
   "run": [
     "codex",
     "exec",
+    "--json",
     "--sandbox",
     "read-only",
     "--skip-git-repo-check",
@@ -19,7 +20,7 @@
   ],
   "input": "stdin",
   "output": {
-    "mode": "text"
+    "mode": "codex-events"
   },
   "capabilities": {
     "chat": true,
@@ -30,8 +31,8 @@
   "install_url": "https://learn.chatgpt.com/docs/cli",
   "login_url": "https://learn.chatgpt.com/docs/cli/reference",
   "documentation": {
-    "date": "2026-12-29",
-    "command_url": "https://learn.chatgpt.com/docs/developer-commands"
+    "date": "2026-12-31",
+    "command_url": "https://developers.openai.com/codex/noninteractive/"
   },
   "cost_note": "API 密钥和额外积分可能收费。请用 ChatGPT 登录并在用量设置里关闭自动充值。",
   "locations": [
@@ -41,6 +42,7 @@
   "run_edit": [
     "codex",
     "exec",
+    "--json",
     "--sandbox",
     "workspace-write",
     "--skip-git-repo-check",

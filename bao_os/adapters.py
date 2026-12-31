@@ -2,6 +2,8 @@ import json
 import re
 from urllib.parse import urlsplit
 
+from .cli_output import PROFILES
+
 FIELDS = {"name", "detect", "login_check", "run", "input", "output",
           "capabilities", "install_url", "login_url"}
 
@@ -44,11 +46,11 @@ def validate_adapter(data):
         ):
             raise ValueError(f"{field}: argument mode requires one standalone prompt argument")
     output = data["output"]
-    if not isinstance(output, dict) or output.get("mode") not in ("text", "json", "jsonl"):
+    if not isinstance(output, dict) or output.get("mode") not in ("text", "json", "jsonl", *PROFILES):
         raise ValueError("invalid output mode")
-    if output["mode"] == "text":
+    if output["mode"] in ("text", *PROFILES):
         if set(output) != {"mode"}:
-            raise ValueError("text takes no field")
+            raise ValueError("this output mode takes no field")
     elif set(output) != {"mode", "field"} or not isinstance(output["field"], str) or not all(
         output["field"].split(".")
     ):

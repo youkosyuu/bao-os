@@ -7,6 +7,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from . import connect, discuss, memory, system
+from .results import public_result
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS plan (
@@ -95,7 +96,8 @@ def _cards(db, plan_id):
         card = dict(row)
         for key in ("needs", "depends", "result", "review"):
             if card[key] is not None:
-                card[key] = json.loads(card[key])
+                value = json.loads(card[key])
+                card[key] = public_result(value) if key in ("result", "review") else value
         cards.append(card)
     return cards
 
@@ -304,7 +306,7 @@ def _new_run(db, agent_id, prompt):
 def _finish_run(db, run_id, result):
     db.execute(
         "UPDATE runs SET status = ?, result = ?, finished_at = CURRENT_TIMESTAMP WHERE id = ?",
-        (result["status"], _json(result), run_id),
+        (result["status"], _json(public_result(result)), run_id),
     )
 
 
@@ -380,6 +382,7 @@ def _execute(app, plan_id, job):
     except (OSError, RuntimeError) as exc:
         result = _error(str(exc))
     result["quota_remaining"] = remaining if remaining is not None else "不清楚"
+    result = public_result(result)
     quotas = _quotas(app, ["chat"]) if result["status"] == "ok" else {}
     fallback = agent_id if agent_id in quotas else None
     quotas.pop(agent_id, None)
@@ -414,6 +417,7 @@ def _execute(app, plan_id, job):
         except ValueError as exc:
             review.update(status="error", error=str(exc))
     review.update(verdict=verdict, note="没有第二家检查" if reviewer == agent_id else "")
+    review = public_result(review)
     with _write(app) as db:
         _finish_run(db, review_run, review)
         db.execute("UPDATE card_review SET verdict = ? WHERE run_id = ?", (verdict, review_run))

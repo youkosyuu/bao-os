@@ -13,6 +13,8 @@
   "run": [
     "opencode",
     "run",
+    "--format",
+    "json",
     "--agent",
     "plan",
     "--",
@@ -20,7 +22,7 @@
   ],
   "input": "argument",
   "output": {
-    "mode": "text"
+    "mode": "opencode-events"
   },
   "capabilities": {
     "chat": true,
@@ -31,7 +33,7 @@
   "install_url": "https://opencode.ai/docs/",
   "login_url": "https://opencode.ai/docs/providers/",
   "documentation": {
-    "date": "2026-12-29",
+    "date": "2026-12-31",
     "command_url": "https://opencode.ai/docs/cli/"
   },
   "cost_note": "所选提供商可能按量收费，请在 OpenCode 中核对当前模型。"

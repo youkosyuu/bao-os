@@ -4,6 +4,7 @@ import threading
 from contextlib import closing, contextmanager
 
 from . import connect, memory
+from .results import failure_text, public_result
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS discussion (
@@ -67,6 +68,9 @@ def get_discussion(app, discussion_id):
         result["turns"] = [dict(row) for row in db.execute(
             "SELECT * FROM turn WHERE discussion_id = ? ORDER BY id", (discussion_id,)
         )]
+        for turn in result["turns"]:
+            if turn["status"] == "error":
+                turn["error"] = failure_text(turn["error"])
     return result
 
 
@@ -240,7 +244,7 @@ def _finish_run(db, run_id, result):
     db.execute(
         """UPDATE runs SET status = ?, result = ?, finished_at = CURRENT_TIMESTAMP
            WHERE id = ? AND status = 'running'""",
-        (result["status"], json.dumps(result, ensure_ascii=False), run_id),
+        (result["status"], json.dumps(public_result(result), ensure_ascii=False), run_id),
     )
 
 
@@ -288,7 +292,7 @@ def _execute(app, discussion, rows, row, prior, cancel):
                        (row["id"],))
             return
         status = "waiting" if quota_note else "ok" if ok else "error"
-        error = None if ok else quota_note or result.get("error") or "没有收到有效答复"
+        error = None if ok else quota_note or failure_text(result.get("error"))
         db.execute("UPDATE turn SET status = ?, text = ?, error = ? WHERE id = ?",
                    (status, answer if ok else None, error, row["id"]))
         if current["status"] == "running":
