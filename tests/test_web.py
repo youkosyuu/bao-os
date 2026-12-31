@@ -89,6 +89,69 @@ class WebTests(unittest.TestCase):
             self.assertNotRegex(text, r'\sstyle="|\sonclick="', script.name)
             self.assertNotRegex(text, r"fetch\((?!\"/api/\")", script.name)
 
+    def test_connect_page_explains_check_failures_in_both_languages(self):
+        text = (WEB / "connect.js").read_text("utf-8")
+        for zh, en in [
+            ("检测失败", "Check failed"),
+            ("状态未知", "Unknown state"),
+            ("没找到这个程序，可以安装或检查路径。", "Program not found. Install it or check the path."),
+            ("没有权限启动这个程序，请检查权限。", "No permission to start this program. Check its permissions."),
+            ("程序启动失败，请检查安装是否完整。", "The program could not start. Check that it is installed correctly."),
+            ("检测超时，可以再扫描一次，或检查程序是否卡住。",
+             "The check timed out. Scan again, or see whether the program is stuck."),
+            ("检测没有成功，可以再扫描一次或检查程序。", "The check did not succeed. Scan again or inspect the program."),
+            ("登录状态检查失败，可以重试；这不代表需要重新登录。",
+             "Could not check whether you are signed in. Retry; this does not mean you need to sign in again."),
+            ("检测遇到未知问题，可以再扫描一次。",
+             "The check hit an unknown problem. Scan again."),
+            ("目前未登录或登录已失效，请按登录说明处理后再试问。",
+             "You are not signed in, or the sign-in has expired. Follow the sign-in guide, then try again."),
+            ("请求超时，请稍后重试。", "The request timed out. Try again."),
+            ("网络连接异常，请稍后重试。", "Network problem. Try again later."),
+            ("工具没有返回有效回答，请重试。", "The tool returned no usable answer. Try again."),
+            ("工具返回的格式不符合要求，请检查接入配置后重试。",
+             "The tool returned an unexpected format. Check the connection and try again."),
+            ("这次请求没有成功，请稍后重试。", "This request did not succeed. Try again later."),
+            ("暂时被限流，请稍后重试。", "Temporarily rate limited. Try again later."),
+            ("额度已耗尽，请稍后再试或更换接入。", "Quota is used up. Try again later or use another connection."),
+            ("已取消。", "Cancelled."),
+        ]:
+            with self.subTest(zh):
+                self.assertIn(f'tr("{zh}", "{en}")', text)
+        self.assertRegex(text, r"agentStates\[agent\.state\]\s*\|\|")
+        self.assertRegex(text, r"errorHints\[code\]\s*\|\|")
+        self.assertRegex(text, r"\$\{issue \? `<p class=\"agent-tried\" role=\"status\">")
+
+    def test_connect_page_guides_install_only_for_missing_and_orders_new_states(self):
+        text = (WEB / "connect.js").read_text("utf-8")
+        install = re.findall(r'agent\.state === "missing" \? official\([^\n]+', text)
+        sign_in = re.findall(r'agent\.state === "login" \? official\([^\n]+', text)
+        self.assertEqual(len(install), 1, text)
+        self.assertEqual(len(sign_in), 1, text)
+        self.assertNotIn('agent.state === "error" ? official', text)
+        self.assertRegex(text, r"stateOrder\s*=\s*\{[^}]*unverified:\s*3[^}]*error:\s*5[^}]*\}")
+        self.assertRegex(text, r"stateOrder\[agent\.state\]\s*\?\?\s*7")
+
+    def test_connect_page_shows_only_sanitized_attempt_errors(self):
+        text = (WEB / "connect.js").read_text("utf-8")
+        self.assertNotIn("result.stderr", text)
+        self.assertNotIn("result.stdout", text)
+        self.assertNotRegex(text, r"result\.error(?!_code)")
+        self.assertRegex(text, r"const failureHint = code => errorHints\[code\]")
+        self.assertIn("failureHint(result.error_code)", text)
+        self.assertIn("retryNote(result.retry_after)", text)
+
+    def test_connect_page_offers_try_for_unverified_without_showing_login(self):
+        text = (WEB / "connect.js").read_text("utf-8")
+        self.assertNotIn("还没实测", text)
+        self.assertNotIn("Tested on macOS", text)
+        self.assertIn('tr("点击“试一下”验证当前命令。", "Choose Try to verify the current command.")', text)
+        self.assertIn('tr("接入文件实测记录", "Adapter test record")', text)
+        self.assertIn('unverified: [tr("待验证", "Verify first")', text)
+        self.assertRegex(text, r"usable\s*=\s*[^;]*unverified")
+        self.assertRegex(text, r"usable\s*=\s*[^;]*error")
+        self.assertEqual(len(re.findall(r'agent\.state === "login" \? official\(', text)), 1)
+
     def test_every_call_of_the_page_has_a_route(self):
         routes = [(verb, re.compile(pattern)) for module in server.MODULES for verb, pattern, _ in module.ROUTES]
         for verb, path in [

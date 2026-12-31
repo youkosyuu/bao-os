@@ -3,13 +3,16 @@ import os
 import re
 import tempfile
 import threading
+import time
 import unittest
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from bao_os import connect, discuss, memory, work
+from bao_os import connect, discuss, memory, server, work
 from bao_os.store import Store
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class ForeignKeyStore(Store):
@@ -221,6 +224,23 @@ class WorkTests(unittest.TestCase):
         self.assertEqual([card["status"] for card in plan["cards"]], ["failed", "done"])
         self.assertEqual(self.app.store.get_run(run_id)["status"], "error")
 
+    def test_timeout_failure_is_not_retried_or_reassigned(self):
+        plan_id = self.draft()
+        calls = []
+
+        def failing(agent_id, prompt, *, cwd, edit=False):
+            calls.append(agent_id)
+            return {"status": "timeout", "answer": None, "stdout": "", "stderr": "",
+                    "returncode": None, "error": None, "error_code": "REQUEST_TIMEOUT"}
+
+        self.app.ask = failing
+        work.start_plan(self.app, plan_id)
+        self.app.drain()
+        plan = work.get_plan(self.app, plan_id)
+        self.assertEqual(plan["status"], "error")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(plan["cards"][0]["status"], "failed")
+
     def test_stop_prevents_dispatch_and_start_resumes(self):
         plan_id = self.draft()
         work.start_plan(self.app, plan_id)
@@ -231,3 +251,87 @@ class WorkTests(unittest.TestCase):
         work.start_plan(self.app, plan_id)
         self.app.drain()
         self.assertEqual(work.get_plan(self.app, plan_id)["status"], "done")
+
+
+class AuthCandidateIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"))
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        good = root / "good_tool.py"
+        good.write_text(
+            "import json, sys\n"
+            "prompt = sys.stdin.read()\n"
+            "if '只规划' in prompt:\n"
+            "    print(json.dumps({'title': '真实计划', 'cards': [{'title': '写文件',"
+            " 'instructions': '写成品', 'criteria': '有成品', 'needs': ['chat'], 'depends': []}]}))\n"
+            "elif '复核分工卡' in prompt:\n"
+            "    print(json.dumps({'verdict': 'accepted', 'reason': '通过'}))\n"
+            "else:\n"
+            "    print('好的')\n",
+            encoding="utf-8",
+        )
+        bad = root / "bad_tool.py"
+        bad.write_text("import sys\nsys.stderr.write('Not logged in · Please run /login\\n')\nsys.exit(1)\n",
+                       encoding="utf-8")
+        self.app = server.Application(ROOT, root / "bao.sqlite3")
+        self.addCleanup(self.app.close)
+        base = {"name": "Good Tool", "detect": ["@python", "-c", "pass"],
+                "login_check": ["@python", "-c", "pass"], "run": ["@python", str(good)],
+                "input": "stdin", "output": {"mode": "text"},
+                "capabilities": {"chat": True, "edit_files": False, "web": False, "draw": False},
+                "install_url": None, "login_url": None}
+        self.app.adapters.update(
+            good_tool=dict(base, name="Good Tool"),
+            bad_tool=dict(base, name="Bad Tool", run=["@python", str(bad)]),
+        )
+        self.app.builtins = self.app.builtins | {"good_tool", "bad_tool"}
+        self.assertEqual(self.route("POST", "/api/agents/scan", {})[0], 200)
+        for key in ("good_tool", "bad_tool"):
+            status, enabled = self.route("POST", f"/api/agents/{key}/enable",
+                                         {"enabled": True, "command": self.app.adapters[key]["run"]})
+            self.assertEqual((status, enabled["enabled"]), (200, True))
+        self.assertEqual(self.app.ask("bad_tool", "hello")["status"], "error")
+
+    def route(self, verb, path, body=None):
+        for method, pattern, handler in connect.ROUTES:
+            match = re.fullmatch(pattern, path)
+            if method == verb and match:
+                return handler(self.app, match, body)
+        self.fail(path)
+
+    def test_auth_failed_tool_is_left_out_of_roundtable_and_work_candidates(self):
+        agents = {item["id"]: item for item in self.route("GET", "/api/agents")[1]["agents"]}
+        item = agents["bad_tool"]
+        self.assertEqual((item["state"], item["error_code"], item["enabled"], item["approved"]),
+                         ("login", "AUTH_REQUIRED", True, True))
+        self.assertIn("good_tool", connect.enabled(self.app, "chat"))
+        self.assertNotIn("bad_tool", connect.enabled(self.app, "chat"))
+        with self.assertRaises(ValueError):
+            discuss.start_discussion(self.app, "问题", ["bad_tool"])
+        self.assertIsInstance(discuss.start_discussion(self.app, "问题", ["good_tool"]), int)
+
+        plan_id = work.plan_cards(self.app, request="做一件小事")
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            plan = work.get_plan(self.app, plan_id)
+            if plan["status"] != "planning":
+                break
+            time.sleep(0.05)
+        self.assertEqual(plan["status"], "draft")
+        self.assertEqual([card["title"] for card in plan["cards"]], ["写文件"])
+        work.start_plan(self.app, plan_id)
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            plan = work.get_plan(self.app, plan_id)
+            if plan["status"] != "running":
+                break
+            time.sleep(0.05)
+        self.assertEqual(plan["status"], "done")
+        card = plan["cards"][0]
+        self.assertEqual((card["agent_id"], card["reviewer_id"], card["status"]),
+                         ("good_tool", "good_tool", "done"))
+        self.assertEqual(card["review"]["verdict"], "accepted")
+        agents = {entry["id"]: entry for entry in self.route("GET", "/api/agents")[1]["agents"]}
+        self.assertEqual((agents["bad_tool"]["state"], agents["bad_tool"]["error_code"]),
+                         ("login", "AUTH_REQUIRED"))

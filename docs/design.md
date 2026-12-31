@@ -52,7 +52,7 @@ Host、Origin 或写令牌校验失败为 403。取消与自然结束可能同�
 
 - `adapters.validate_adapter(data)` 校验一个配置，非法时抛出 ValueError。`load_adapters(directory)` 返回按 ID 编索引的配置。
 - `runner.run_agent(adapter, operation="run", *, prompt="", cwd=None, timeout=60, cancel=None)` 同步执行。operation 可取 run、detect、login_check、quota。timeout 单位为秒，cancel 接受 threading.Event。超时或取消向子进程组发终止信号。
-- `runner.parse_answer(stdout, output)` 解析运行答案。运行结果字段为 status、answer、stdout、stderr、returncode、error。status 可取 ok、error、timeout、cancelled、unavailable。返回码和答复缺失时为 null。进程输出按 UTF-8 解码，替换无效字节，保留换行和标准错误。启动和解析错误通过 error 返回。
+- `runner.parse_answer(stdout, output)` 解析运行答案。运行结果字段为 status、answer、stdout、stderr、returncode、error，另有启动失败原因 launch_error（成功启动或未启动时为 null；进程启动抛 FileNotFoundError 为 not_found、PermissionError 为 permission、其余 OSError/ValueError 及 Windows 命令拒绝为 failed）。status 可取 ok、error、timeout、cancelled、unavailable。返回码和答复缺失时为 null。进程输出按 UTF-8 解码，替换无效字节，保留换行和标准错误。启动和解析错误通过 error 返回。
 - `store.Store(path)` 初始化持久化。公开方法为 `create_run(agent_id, prompt)`、`finish_run(run_id, result)`、`get_run(run_id)`。
 - `server.Application(root, db_path)` 持有接入、令牌和执行状态。公开生命周期方法为 `start_run(agent_id, prompt)`、`cancel_run(run_id)`、`close()`。`server.make_server(app, port=0)` 创建回环 HTTP 服务器。
 
@@ -85,11 +85,17 @@ Host、Origin 或写令牌校验失败为 403。取消与自然结束可能同�
 
 ## 接入 AI
 
-表 `agent_state`：agent_id TEXT 主键，enabled INTEGER，approved_command TEXT（用户确认过的 run 命令，JSON），state TEXT，checked_at TEXT，tried_ok INTEGER。用户自己加的接入文件放 `<数据目录>/agents/<id>.json`，格式与自带的相同，ID 不得与自带的重复。
+表 `agent_state`：agent_id TEXT 主键，enabled INTEGER，approved_command TEXT（用户确认过的 run 命令，JSON），state TEXT，checked_at TEXT，tried_ok INTEGER，error_code TEXT 可空（最近一次探测的错误码，成功验证后清空），blocking_code TEXT 可空（已确认的持续阻塞原因，取值 AUTH_REQUIRED 或 QUOTA_EXHAUSTED）。旧库缺少 error_code 或 blocking_code 时在接入模块启动时用 `ALTER TABLE ... ADD COLUMN` 幂等补齐，保留原字段与历史记录；补 blocking_code 时把已有 `state='login'` 且 `error_code='AUTH_REQUIRED'` 的行视为已知认证失败，写入 blocking_code=AUTH_REQUIRED。用户自己加的接入文件放 `<数据目录>/agents/<id>.json`，格式与自带的相同，ID 不得与自带的重复。
 
 接入文件另加三个可选字段：`locations`（可执行文件的常见绝对路径，`~` 可用；先找 PATH，再找 `~/.local/bin`、`/opt/homebrew/bin`、`/usr/local/bin`，最后找这里；Windows 上中间两处换成 `~/AppData/Roaming/npm`，差异都在 `bao_os/system.py`。有的工具装在桌面软件的包里，PATH 里没有，也必须找得到）；`quota_output`（对象，remaining 和 resets_at 是额度命令 JSON 输出里的字段路径，remaining 为剩余百分比）；`tested`（对象，date 和 note，没实测就不写）。
 
-一个 AI 的对象 `Agent`：id、name、builtin、capabilities、install_url、login_url、command（完整 run 命令 argv）、tested、state（`unchecked`、`missing`、`login`、`ready`）、enabled、approved、quota（`{"remaining": 数字或 null, "resets_at": 文字或 null}`）。两个演示 AI 默认启用，其他默认不启用。
+一个 AI 的对象 `Agent`：id、name、builtin、capabilities、install_url、login_url、command（完整 run 命令 argv）、tested、state（`unchecked`、`missing`、`login`、`unverified`、`ready`、`error`）、error_code（可空字符串，取值见下）、enabled、approved、quota（`{"remaining": 数字或 null, "resets_at": 文字或 null}`）。两个演示 AI 默认启用，其他默认不启用。
+
+扫描分类（POST /api/agents/scan）：只按可核对证据归类，不凭普通非零退出码猜测登录或额度。程序定位不到（启动 FileNotFoundError）为 `missing` + `CLI_NOT_FOUND`；启动 PermissionError 为 `error` + `CLI_PERMISSION_DENIED`；其余启动失败为 `error` + `CLI_LAUNCH_FAILED`；检测超时为 `DETECT_TIMEOUT`，检测非零退出或其他检测错误为 `DETECT_FAILED`；认证检查自身超时、非零退出或无法完成时为 `AUTH_CHECK_FAILED`（无显式认证缺失证据时不归为 `login`）。`CLI_*`、不认识的错误等硬失败直接记为对应状态；`DETECT_TIMEOUT`、`DETECT_FAILED`、`AUTH_CHECK_FAILED` 遇到此前已有可靠结论（`ready` 或 `login`）时保留原状态，只把本次错误码写入 `error_code` 并更新 `checked_at`。后续扫描成功会清空 `error_code`。未知错误保守归类并在界面按错误码显示脱敏提示。
+
+内置 OpenCode、Gemini、Kimi 和 Qwen 的登录状态无法直接检测：扫描发现程序后，须有匹配当前命令的成功试问才为 `ready`，否则为 `unverified`；启用也要求该试问。明确认证失败仍记为 `login`。
+
+自定义接入（非内置）：扫描只解析 `run` 的可执行程序是否存在，不执行导入文件里的 `detect`、`login_check` 或 `run`。定位不到为 `missing` + `CLI_NOT_FOUND`；定位到但尚无匹配当前解析命令的成功试问为 `unverified` 且 `error_code` 空；已有匹配当前解析命令的成功试问（`tried_ok` 为真且 `tried_command` 等于当前解析命令 JSON）为 `ready`。试问失败或答案只有空白不写入成功凭据，因而不能授权启用。可执行路径解析结果或命令变化后，旧试问与旧授权失效，重新试问当前命令成功后可再次授权。
 
 | 方法与路径 | 输入 | 输出 |
 | --- | --- | --- |
@@ -108,7 +114,15 @@ Host、Origin 或写令牌校验失败为 403。取消与自然结束可能同�
 
 函数：`connect.enabled(app, capability="chat")` 返回能用且启用的 ID 列表；`connect.quota(app, agent_id)` 返回 quota 对象，结果缓存 5 分钟，查不到两项都是 None；`connect.exhausted(result)` 看一次运行结果是不是额度用完。
 
-`connect.get_status(app, agent_id, *, timeout=5)` 返回状态接口的快照。用 runner.run_agent 依次调用 detect、login_check、quota，每项单独计时。检测失败时跳过登录，登录失败时跳过额度。detect 为标准运行结果，跳过的 login_check、未配置或跳过的 quota 为 null，其余为标准运行结果。checked_at 为此次探测结束时间。GET 不保存状态，POST scan 负责更新 agent_state。
+明确认证失败（AUTH_REQUIRED）的证据仅限：结构化结果明确给出 `loggedIn: false` / `authenticated: false` 或明确的认证错误类型，或失败命令的脱敏输出包含已核实的诊断（Claude Code 2.1.323 隔离配置实测：`auth status --json` 返回 `loggedIn=false, authMethod=none` 且退出 1；`auth status --text` 与 `-p` 失败输出 "Not logged in..."，查阅日期 2026-12-30）。普通非零退出码、单独 429、状态成功但回答正文里出现“未登录”等文字都不算证据。运行或试问出现 AUTH_REQUIRED 时写入 blocking_code=AUTH_REQUIRED、state=login、error_code=AUTH_REQUIRED，保留行里的 enabled/approved 选择；`connect.enabled` 及凡依赖它的圆桌、分工、审核候选都不再包含它，页面 `inUse` 同样要求 state=ready。后续版本/登录探测成功不覆盖 blocking_code；只有当前命令匹配的成功试问（或命令变化导致旧试问/授权失效时）清空 blocking_code，成功后 state=ready、error_code 为空，原 enabled 选择仍在则恢复资格，若用户期间主动停用则保持停用。探测阶段 login_check 自身出现明确认证证据时归 state=login、error_code=AUTH_REQUIRED（无 blocking_code，后续探测成功可更新）。
+
+运行结果（`run_agent` / `connect.run_connection` / `GET /api/runs/{id}::result` / try 响应）增加可空 `error_code`，保留原 status、answer、stdout、stderr、returncode、error 语义。分类只针对失败或空白结果，不把成功回答正文里的字样当证据：主动取消为 CANCELLED；超时为 REQUEST_TIMEOUT；启动失败沿用 CLI_NOT_FOUND / CLI_PERMISSION_DENIED / CLI_LAUNCH_FAILED；解析失败或输出格式不符为 INVALID_OUTPUT；成功状态但回答去空白为空为 EMPTY_RESPONSE（按本次失败处理，不写成功记录）；失败输出含已核实的网络异常诊断（如 ECONNRESET/ECONNREFUSED/fetch failed）为 NETWORK_ERROR；明确额度耗尽证据（quota exceeded / usage limit / insufficient quota，或结构化额度错误码）为 QUOTA_EXHAUSTED；RESOURCE_EXHAUSTED 本身不证明额度耗尽，单独 429、rate limit/too many requests 等限流证据为 RATE_LIMITED（可有整数 retry_after）；其余非零退出或未分类异常为 UNKNOWN_ERROR。普通退出码 1 不猜认证或额度。`POST /api/agents/{id}/try` 响应带 error_code（以及可选的 retry_after）。
+
+运行失败对连接状态的影响：AUTH_REQUIRED 写入 blocking_code=AUTH_REQUIRED、state=login、error_code=AUTH_REQUIRED，是更强阻塞；QUOTA_EXHAUSTED 写入 blocking_code=QUOTA_EXHAUSTED、state=error、error_code=QUOTA_EXHAUSTED，保留 enabled/approved 选择，但不得覆盖已有的 AUTH_REQUIRED 阻塞。二者都由当前命令匹配的成功试问清除（成功后 state=ready、error_code 与 blocking_code 为空，启用选择保留/停用保持停用）；QUOTA_EXHAUSTED 还可在扫描时由可靠的额度探测恢复（额度命令成功且剩余百分比大于 0）解除后按本次探测重新归类；否则扫描不得用版本/登录探测成功清除该阻塞。其余失败（REQUEST_TIMEOUT、NETWORK_ERROR、CANCELLED、RATE_LIMITED、EMPTY_RESPONSE、INVALID_OUTPUT、UNKNOWN_ERROR）只体现在本次运行/试问结果中，不创建成功试问记录、不清除已有凭据、不改变 Agent 的健康结论与启用选择，也不覆盖更强的阻塞。失败不会自动改派、重试或重复执行；界面只按错误码显示双语脱敏提示，不拼接原始 stdout/stderr/诊断或令牌。
+
+并发与时效：接入模块为每个工具维护内存代次，并在变更状态（成功试问、阻塞记录、增删接入、配置失效清理）时递增；普通扫描串行执行，不递增代次，不使进行中的试问失效。扫描与试问在开始时同时捕获代次和适配器配置指纹。写回前若适配器已删除/替换、代次变化或配置指纹变化，则丢弃该旧结果；旧结果不得覆盖新成功或新失败，也不得为删除重加的同名工具或改变命令后的新配置写入试问/授权/状态记录。扫描开始时捕获的代次与指纹用于判定；失效的旧结果不更新状态与额度缓存。
+
+`connect.get_status(app, agent_id, *, timeout=5)` 返回状态接口的快照。用 runner.run_agent 依次调用 detect、login_check、quota，每项单独计时。检测失败时跳过登录，登录失败时跳过额度。detect 为标准运行结果，跳过的 login_check、未配置或跳过的 quota 为 null，其余为标准运行结果。checked_at 为此次探测结束时间。GET 不保存状态，POST scan 负责更新 agent_state；Agent 的 error_code 带出 scan 保存的最近错误码。
 
 ## 讨论
 

@@ -3,7 +3,32 @@
 const agentStates = {
   unchecked: [tr("还没检查", "Not checked"), ""], missing: [tr("没装", "Not installed"), ""],
   login: [tr("要登录", "Sign in first"), "owner"], ready: [tr("可以用", "Ready"), "done"],
+  unverified: [tr("待验证", "Verify first"), "owner"],
+  error: [tr("检测失败", "Check failed"), "danger"],
 };
+const unknownState = () => [tr("状态未知", "Unknown state"), ""];
+const stateInfo = agent => agentStates[agent.state] || unknownState();
+const errorHints = {
+  CLI_NOT_FOUND: tr("没找到这个程序，可以安装或检查路径。", "Program not found. Install it or check the path."),
+  CLI_PERMISSION_DENIED: tr("没有权限启动这个程序，请检查权限。", "No permission to start this program. Check its permissions."),
+  CLI_LAUNCH_FAILED: tr("程序启动失败，请检查安装是否完整。", "The program could not start. Check that it is installed correctly."),
+  DETECT_TIMEOUT: tr("检测超时，可以再扫描一次，或检查程序是否卡住。", "The check timed out. Scan again, or see whether the program is stuck."),
+  DETECT_FAILED: tr("检测没有成功，可以再扫描一次或检查程序。", "The check did not succeed. Scan again or inspect the program."),
+  AUTH_CHECK_FAILED: tr("登录状态检查失败，可以重试；这不代表需要重新登录。", "Could not check whether you are signed in. Retry; this does not mean you need to sign in again."),
+  AUTH_REQUIRED: tr("目前未登录或登录已失效，请按登录说明处理后再试问。", "You are not signed in, or the sign-in has expired. Follow the sign-in guide, then try again."),
+  REQUEST_TIMEOUT: tr("请求超时，请稍后重试。", "The request timed out. Try again."),
+  NETWORK_ERROR: tr("网络连接异常，请稍后重试。", "Network problem. Try again later."),
+  EMPTY_RESPONSE: tr("工具没有返回有效回答，请重试。", "The tool returned no usable answer. Try again."),
+  INVALID_OUTPUT: tr("工具返回的格式不符合要求，请检查接入配置后重试。", "The tool returned an unexpected format. Check the connection and try again."),
+  UNKNOWN_ERROR: tr("这次请求没有成功，请稍后重试。", "This request did not succeed. Try again later."),
+  RATE_LIMITED: tr("暂时被限流，请稍后重试。", "Temporarily rate limited. Try again later."),
+  QUOTA_EXHAUSTED: tr("额度已耗尽，请稍后再试或更换接入。", "Quota is used up. Try again later or use another connection."),
+  CANCELLED: tr("已取消。", "Cancelled."),
+};
+const errorHint = code => errorHints[code] || (code ? tr("检测遇到未知问题，可以再扫描一次。", "The check hit an unknown problem. Scan again.") : "");
+const failureHint = code => errorHints[code] || (code ? tr("这次请求没有成功，请稍后重试。", "This request did not succeed. Try again later.") : tr("没有收到有效答复", "No usable answer arrived"));
+const retryNote = seconds => Number.isFinite(seconds) ? tr(`（约 ${seconds} 秒后可重试）`, ` (try again in about ${seconds}s)`) : "";
+const stateOrder = { ready: 1, login: 2, unverified: 3, unchecked: 4, error: 5, missing: 6 };
 const abilities = { chat: tr("聊天", "Chat"), edit_files: tr("改文件", "Files"), web: tr("上网", "Web"), draw: tr("画图", "Pictures") };
 const commandLine = argv => !argv ? tr("没找到这个程序", "Program not found") : argv.map(part => /^[\w@%+=:,./-]+$/.test(part) ? part : `'${part.replaceAll("'", `'\\''`)}'`).join(" ");
 const official = (label, url) => url ? `<a class="btn sm" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${label}</a>` : "";
@@ -11,17 +36,23 @@ const tried = {};
 
 function agentRow(agent) {
   // "In use" only when it can really be picked; an enabled tool that is not ready still shows what it lacks.
-  const [label, tone] = inUse(agent) ? [tr("已启用", "In use"), "done"] : agentStates[agent.state];
+  const [label, tone] = inUse(agent) ? [tr("已启用", "In use"), "done"] : stateInfo(agent);
+  const issue = errorHint(agent.error_code);
   const metric = quotaMetric(agent);
   const note = [Object.entries(agent.capabilities).filter(([, on]) => on).map(([key]) => abilities[key]).join("、"),
     metric.value === null ? "" : `${tr("剩", "left")} ${metric.text}`,
-    agent.tested ? tr("在 macOS 上实测过", "Tested on macOS") + " " + (agent.tested.date || "") : isDemo(agent.id) ? tr("演示用，不联网", "Demo, stays offline") : tr("还没实测", "Not tested yet")].filter(Boolean).join(" · ");
-  const usable = agent.state === "ready" || agent.state === "login";
+    isDemo(agent.id) ? tr("演示用，不联网", "Demo, stays offline") : "",
+    agent.state === "unverified" ? tr("点击“试一下”验证当前命令。", "Choose Try to verify the current command.") : ""
+  ].filter(Boolean).join(" · ");
+  const usable = agent.state === "ready" || agent.state === "login" || agent.state === "unverified"
+    || agent.state === "error";
   return `<div class="record-row rt-topic-row agent-row" data-agent="${esc(agent.id)}">${avatar(agent.id)}<div class="rt-topic-main">
     <span class="rt-topic-line"><strong>${esc(demoNames[agent.id] || agent.name)}</strong><span class="rt-topic-status" data-tone="${tone}">${label}</span></span>
     <span class="rt-topic-note">${esc(note)}</span>
+    ${issue ? `<p class="agent-tried" role="status">${esc(issue)}</p>` : ""}
     ${tried[agent.id] ? `<p class="agent-tried" role="status">${esc(tried[agent.id])}</p>` : ""}
     <details><summary>${tr("命令和说明", "Command and links")}</summary>${commandBlock(agent)}
+      ${agent.tested?.date ? `<p class="muted">${tr("接入文件实测记录", "Adapter test record")} · ${esc(agent.tested.date)}</p>` : ""}
       <div class="plan-controls">${official(tr("安装说明", "How to install"), agent.install_url)}${official(tr("登录说明", "How to sign in"), agent.login_url)}
         <a class="btn sm" download href="/api/agents/${esc(agent.id)}/export">${tr("导出", "Export")}</a>
         ${agent.builtin ? "" : `<button type="button" class="btn sm" data-agent-action="remove">${tr("删除", "Remove")}</button>`}</div></details></div>
@@ -60,9 +91,9 @@ function confirmCommands(title, agent, ok) {
 async function askGreeting(agent) {
   showToast(tr("正在等它回答…", "Waiting for its answer…"), 60000);
   const result = await api(`agents/${agent.id}/try`, { command: agent.command });
-  const ok = result.status === "ok" && Boolean(result.answer);
+  const ok = result.status === "ok" && Boolean(result.answer && result.answer.trim());
   tried[agent.id] = ok ? `${tr("它回答了：", "It said: ")}${said(result.answer)}`
-    : `${tr("没答上来：", "No answer: ")}${(said(result.error) || result.stderr || result.stdout || "").trim().slice(0, 300)}`;
+    : `${tr("没答上来：", "No answer: ")}${failureHint(result.error_code)}${retryNote(result.retry_after)}`;
   showToast(ok ? tr("试成功了", "It works") : tr("没答上来", "No answer"));
   return ok;
 }
@@ -117,7 +148,7 @@ async function scan() {
 }
 
 async function agentsPage() {
-  const order = agent => inUse(agent) ? 0 : { ready: 1, login: 2, unchecked: 3, missing: 4 }[agent.state];
+  const order = agent => inUse(agent) ? 0 : (stateOrder[agent.state] ?? 7);
   const rows = [...state.agents].sort((a, b) => isDemo(a.id) - isDemo(b.id) || order(a) - order(b));
   const top = root.querySelector(".scroll-view")?.scrollTop || 0;
   root.innerHTML = `<div class="scroll-view"><div class="container-narrow rt-page">
