@@ -48,6 +48,7 @@ def requested(argv, *, short_model=False):
     enabled_tools = _option(options, "--tools")
     sandbox = _option(options, "--sandbox")
     model = _option(options, "--model", "-m") if short_model else _option(options, "--model")
+    effort = _option(options, "--effort")
     scope = None
     if enabled_tools is not None:
         scope = sorted(TOOL_SCOPE.intersection(enabled_tools.split(",")))
@@ -55,6 +56,7 @@ def requested(argv, *, short_model=False):
         scope = [sandbox]
     return {
         "requested_model": model_id(model),
+        "reasoning_effort": effort if effort in ("low", "medium", "high") else None,
         "config_source": {"": "isolated", "user": "user"}.get(sources),
         "tool_scope": scope,
     }
@@ -96,5 +98,6 @@ def describe(agent_id, operation, result, *, builtin=False):
         "agent_id": agent_id, "operation": operation, "status": result["status"],
         "duration_ms": result.get("duration_ms"), "config_source": config_source,
         "requested_model": evidence.get("requested_model"), "reported_model": evidence.get("reported_model"),
+        "reasoning_effort": evidence.get("reasoning_effort"),
         "tool_scope": scope, "tool_events": evidence.get("tool_events"),
     }

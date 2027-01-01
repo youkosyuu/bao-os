@@ -37,6 +37,131 @@ class ConnectTests(unittest.TestCase):
                 return handler(self.app, match, body)
         self.fail(path)
 
+    def model_fixture(self):
+        folder = self.db.parent
+        version = folder / "version"
+        version.write_text("codex-cli 0.180.0", encoding="utf-8")
+        script = folder / "model_args.py"
+        script.write_text(
+            "import json, sys\n"
+            "print(json.dumps({'type':'item.completed','item':{'type':'agent_message',"
+            "'text':json.dumps(sys.argv[1:])}}))\n"
+            "print(json.dumps({'type':'turn.completed'}))\n", encoding="utf-8")
+        adapter = self.app.adapters["codex"]
+        adapter["detect"] = ["@python", "-c", f"from pathlib import Path; print(Path({str(version)!r}).read_text())"]
+        adapter["login_check"] = ["@python", "-c", "print('ok')"]
+        adapter["run"] = ["@python", str(script), "chat", "-"]
+        adapter["run_edit"] = ["@python", str(script), "edit", "-"]
+        self.app.adapters = {"codex": adapter}
+        _, scanned = self.call("POST", "/api/agents/scan", {})
+        return scanned["agents"][0], version
+
+    def test_selecting_model_and_effort_changes_confirmed_trial_arguments(self):
+        original, _ = self.model_fixture()
+        path = "/api/agents/codex"
+        selection = {"model": "gpt-5.5", "effort": "high"}
+        status, preview = self.call("POST", path + "/model-options/preview", selection)
+        self.assertEqual(status, 200)
+        self.assertEqual(preview["command"][-5:], ["--model", "gpt-5.5", "--effort", "high", "-"])
+        approval = {**selection, "command": preview["command"], "edit_command": preview["edit_command"]}
+        self.assertEqual(self.call("POST", path + "/model-options", approval)[0], 200)
+        self.assertEqual(self.call("POST", path + "/try", {"command": original["command"]})[0], 409)
+        confirm = {"enabled": True, "command": preview["command"], "edit_command": preview["edit_command"]}
+        self.assertEqual(self.call("POST", path + "/enable", confirm)[0], 409)
+        _, trial = self.call("POST", path + "/try", {"command": preview["command"]})
+        self.assertEqual(json.loads(trial["answer"]), ["chat", "--model", "gpt-5.5", "--effort", "high", "-"])
+        self.assertEqual(trial["invocation"]["requested_model"], "gpt-5.5")
+        self.assertEqual(trial["invocation"]["reasoning_effort"], "high")
+        self.assertTrue(self.call("POST", path + "/enable", confirm)[1]["enabled"])
+        edit = self.app.ask("codex", "offline edit", edit=True, cwd=self.db.parent)
+        self.assertEqual(json.loads(edit["answer"]), ["edit", "--model", "gpt-5.5", "--effort", "high", "-"])
+
+    def test_invalid_model_options_are_refused_and_default_is_restorable_after_restart(self):
+        original, version = self.model_fixture()
+        path = "/api/agents/codex/model-options"
+        choice = {"model": "gpt-5.5", "effort": "high"}
+        with patch.object(connect, "run_agent", side_effect=AssertionError("invalid option launched a process")):
+            for invalid in ({"model": "gpt-5.5 --evil"}, {"model": None, "effort": "high"},
+                            {"model": "gpt-5.5", "effort": ["high"]}, {"model": "gpt-5.5", "effort": "xhigh"}):
+                with self.subTest(invalid=invalid):
+                    self.assertEqual(self.call("POST", path + "/preview", invalid)[0], 409)
+                    self.assertEqual(self.call("POST", path, invalid)[0], 409)
+        _, preview = self.call("POST", path + "/preview", choice)
+        self.assertEqual(self.call("POST", path, {**choice, **preview})[0], 200)
+        old_app = self.app
+        restarted = Application(ROOT, self.db)
+        self.addCleanup(restarted.close)
+        restarted.adapters = old_app.adapters
+        self.app = restarted
+        _, listing = self.call("GET", "/api/agents")
+        [reloaded] = listing["agents"]
+        self.assertEqual(reloaded["model_options"]["model"], "gpt-5.5")
+        self.assertEqual(reloaded["command"], preview["command"])
+        version.write_text("codex-cli 0.181.0", encoding="utf-8")
+        status, trial = self.call("POST", "/api/agents/codex/try", {"command": preview["command"]})
+        self.assertEqual((status, trial["error_code"]), (200, "MODEL_OPTIONS_UNAVAILABLE"))
+        self.assertIsNone(trial["invocation"]["duration_ms"])
+        self.assertEqual(self.call("POST", path + "/preview", choice)[0], 409)
+        defaults = {"model": None, "effort": None}
+        _, preview = self.call("POST", path + "/preview", defaults)
+        self.assertEqual(preview["command"], original["command"])
+        self.assertEqual(preview["edit_command"], original["edit_command"])
+        _, restored = self.call("POST", path, {**defaults, **preview})
+        self.assertIsNone(restored["model_options"]["model"])
+        _, trial = self.call("POST", "/api/agents/codex/try", {"command": restored["command"]})
+        self.assertEqual(json.loads(trial["answer"]), ["chat", "-"])
+
+    def test_late_trial_cannot_approve_a_new_model_selection(self):
+        self.model_fixture()
+        path = "/api/agents/codex"
+
+        def select(effort):
+            options = {"model": "gpt-5.5", "effort": effort}
+            _, preview = self.call("POST", path + "/model-options/preview", options)
+            self.assertEqual(self.call("POST", path + "/model-options", {**options, **preview})[0], 200)
+            return preview
+
+        old = select("high")
+        entered, release = threading.Event(), threading.Event()
+        run_agent = connect.run_agent
+
+        def delayed(adapter, operation, **kwargs):
+            if operation == "run":
+                entered.set()
+                if not release.wait(5):
+                    raise AssertionError("trial was not released")
+            return run_agent(adapter, operation, **kwargs)
+
+        with ThreadPoolExecutor(max_workers=1) as pool, patch.object(connect, "run_agent", side_effect=delayed):
+            future = pool.submit(self.call, "POST", path + "/try", {"command": old["command"]})
+            try:
+                self.assertTrue(entered.wait(5))
+                new = select("low")
+            finally:
+                release.set()
+            self.assertEqual(future.result(timeout=5)[1]["invocation"]["reasoning_effort"], "high")
+        self.assertEqual(self.call("POST", path + "/enable", {**new, "enabled": True})[0], 409)
+        self.assertEqual(self.call("POST", path + "/try", {"command": new["command"]})[1]
+                         ["invocation"]["reasoning_effort"], "low")
+        self.assertTrue(self.call("POST", path + "/enable", {**new, "enabled": True})[1]["enabled"])
+
+    def test_version_round_trip_invalidates_model_approval(self):
+        _, version = self.model_fixture()
+        path = "/api/agents/codex"
+        selection = {"model": "gpt-5.5", "effort": "high"}
+        _, commands = self.call("POST", path + "/model-options/preview", selection)
+        self.assertEqual(self.call("POST", path + "/model-options", {**commands, **selection})[0], 200)
+        self.assertEqual(self.call("POST", path + "/try", {"command": commands["command"]})[1]["status"], "ok")
+        enable = {**commands, "enabled": True}
+        self.assertTrue(self.call("POST", path + "/enable", enable)[1]["enabled"])
+        version.write_text("codex-cli 0.181.0", encoding="utf-8")
+        self.assertEqual(self.app.ask("codex", "check drift")["error_code"], "MODEL_OPTIONS_UNAVAILABLE")
+        version.write_text("codex-cli 0.180.0", encoding="utf-8")
+        _, scanned = self.call("POST", "/api/agents/scan", {})
+        [agent] = scanned["agents"]
+        self.assertFalse(agent["enabled"])
+        self.assertEqual(self.call("POST", path + "/enable", enable)[0], 409)
+
     def test_trial_separates_requested_and_reported_model(self):
         report = self.db.parent / "emit-model"
         script = self.db.parent / "model_tool.py"

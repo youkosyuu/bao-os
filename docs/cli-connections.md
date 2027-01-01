@@ -22,3 +22,15 @@
 Windows（2026-12-30 查阅，还没在 Windows 上用真工具试过）：Codex 官方安装脚本把程序放在 `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin`，Antigravity 放在 `%LOCALAPPDATA%\agy\bin`，两处都已写进 `locations`。Codex 在 Windows 上靠自己的沙箱限制读写，第一次使用可能要按[官方说明](https://learn.chatgpt.com/docs/windows/windows-sandbox)在原版里设好。
 
 命令参数中的 `{app_root}` 由运行器替换为 Bao OS 安装目录。
+
+## 模型与思考强度
+
+2026-12-31 在 Windows 核对以下 CLI 的版本和帮助。调用验收使用离线替身。实际可用模型还取决于账户和提供方。
+
+| CLI 版本 | 操作与参数 | 接入页可选组合 |
+| --- | --- | --- |
+| Claude Code 2.1.323 | 非交互提问和编辑支持 `--model`、`--effort`。[CLI 参考](https://code.claude.com/docs/en/cli-reference) | `sonnet` 配低、中、高或 CLI 默认强度 |
+| Codex CLI 0.180.0 | 提问和编辑使用 `exec --model` 与 `exec --effort`。版本和参数由本机 `exec --help` 核对。[GPT-5.5 强度](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-5.5) | `gpt-5.5` 配低、中、高或 CLI 默认强度 |
+| OpenCode 2.6.6 | `run --help` 显示 `--model provider/model#variant`。[模型和变体](https://opencode.ai/docs/models/) | 由提供方和本地配置决定，当前保留 CLI 默认 |
+
+首次选择和恢复默认都需要确认命令、试问并启用。版本漂移会暂停所选配置并作废旧确认。恢复默认使用当前内置命令，模型和强度参数由原 CLI 决定。选项只写入 Bao OS 数据目录。
