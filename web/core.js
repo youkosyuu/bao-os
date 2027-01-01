@@ -86,6 +86,7 @@ function invocationDetails(history, title = tr("执行详情", "Run details")) {
       [tr("配置来源", "Settings source"), sources[run?.config_source] || unknown],
       [tr("请求模型", "Requested model"), run?.requested_model || unknown],
       [tr("CLI 报告模型", "CLI-reported model"), run?.reported_model || unknown],
+      [tr("请求思考强度", "Requested reasoning effort"), run?.reasoning_effort || unknown],
       [tr("命令工具范围", "Command tool scope"), toolList(run?.tool_scope)],
       [tr("观察到的工具", "Observed tools"), toolList(run?.tool_events)],
     ];

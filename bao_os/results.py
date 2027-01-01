@@ -8,6 +8,7 @@ SAFE_ERRORS = frozenset({
     "没有收到有效答复", "接入尚未启用", "改文件需要编辑命令和明确的工作目录",
     "运行进程已中断", "应用重启，运行已中断", "没有能力和额度符合要求的 AI", "复核未开始",
     "复核结论须为 accepted 或 rejected",
+    "所选模型或思考强度不可用",
 })
 
 
@@ -43,6 +44,8 @@ def public_result(result):
             if evidence.get("config_source") in ("default", "isolated", "user") else None,
             "requested_model": model_id(evidence.get("requested_model")),
             "reported_model": model_id(evidence.get("reported_model")),
+            "reasoning_effort": evidence.get("reasoning_effort")
+            if evidence.get("reasoning_effort") in ("low", "medium", "high") else None,
             "tool_scope": _allowed_values(evidence.get("tool_scope"), TOOL_SCOPE),
             "tool_events": _allowed_values(evidence.get("tool_events"), TOOL_EVENTS),
         }

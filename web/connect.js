@@ -24,6 +24,7 @@ const errorHints = {
   RATE_LIMITED: tr("暂时被限流，请稍后重试。", "Temporarily rate limited. Try again later."),
   QUOTA_EXHAUSTED: tr("额度已耗尽，请稍后再试或更换接入。", "Quota is used up. Try again later or use another connection."),
   CANCELLED: tr("已取消。", "Cancelled."),
+  MODEL_OPTIONS_UNAVAILABLE: tr("所选模型或思考强度不可用", "The selected model or reasoning effort is unavailable"),
 };
 const errorHint = code => errorHints[code] || (code ? tr("检测遇到未知问题，可以再扫描一次。", "The check hit an unknown problem. Scan again.") : "");
 const failureHint = code => errorHints[code] || (code ? tr("这次请求没有成功，请稍后重试。", "This request did not succeed. Try again later.") : tr("没有收到有效答复", "No usable answer arrived"));
@@ -33,6 +34,38 @@ const abilities = { chat: tr("聊天", "Chat"), edit_files: tr("改文件", "Fil
 const commandLine = argv => !argv ? tr("没找到这个程序", "Program not found") : argv.map(part => /^[\w@%+=:,./-]+$/.test(part) ? part : `'${part.replaceAll("'", `'\\''`)}'`).join(" ");
 const official = (label, url) => url ? `<a class="btn sm" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${label}</a>` : "";
 const tried = {};
+
+const effortLabels = { low: tr("低", "Low"), medium: tr("中", "Medium"), high: tr("高", "High") };
+const modelOption = (value, label, selected) =>
+  `<option value="${esc(value)}"${selected ? " selected" : ""}>${esc(label)}</option>`;
+const effortOptions = (options, model, selected) =>
+  modelOption("", tr("CLI 默认", "CLI default"), !selected) +
+  (options.choices[model] || []).map(effort => modelOption(effort, effortLabels[effort], effort === selected)).join("");
+
+function modelOptionsForm(agent) {
+  const options = agent.model_options;
+  if (!options || !["claude-code", "codex", "opencode"].includes(agent.id)) return "";
+  const available = Object.keys(options.choices);
+  const reason = {
+    scan_version: tr("扫描本机 CLI 后可查看已核实的组合。", "Scan the local CLI to see verified combinations."),
+    unverified_combinations: tr("当前 CLI 版本或提供方没有已核实的组合。", "No combinations have been verified for this CLI version or provider."),
+    selection_unavailable: errorHints.MODEL_OPTIONS_UNAVAILABLE,
+  }[options.reason];
+  const defaultChoice = tr("CLI 默认", "CLI default");
+  return `<details class="rt-extra"><summary>${tr("模型与思考强度", "Model and reasoning effort")}</summary>
+    ${options.version ? `<p class="muted">CLI ${esc(options.version)}</p>` : ""}
+    ${reason ? `<p class="muted" role="status">${esc(reason)}</p>` : ""}
+    ${available.length || options.model ? `<form class="settings-fields" data-model-options>
+      ${available.length ? `<label>${tr("模型", "Model")}<select class="select" name="model">
+        ${modelOption("", defaultChoice, !options.model)}${available.map(model => modelOption(model, model, model === options.model)).join("")}
+      </select></label><label>${tr("思考强度", "Reasoning effort")}<select class="select" name="effort">
+        ${effortOptions(options, options.model, options.effort)}</select></label>` : ""}
+      <p class="muted">${tr("更换模型或提高思考强度可能增加用量。保存后请试问并重新启用。",
+        "Changing models or increasing effort can increase usage. Try the new command after saving, then enable it again.")}</p>
+      <div class="record-actions">${available.length ? `<button class="btn sm" value="preview">${tr("预览命令", "Preview command")}</button>` : ""}
+        ${options.model ? `<button class="btn sm" value="default">${tr("恢复 CLI 默认", "Restore CLI defaults")}</button>` : ""}</div></form>` : ""}
+  </details>`;
+}
 
 function agentRow(agent) {
   // "In use" only when it can really be picked; an enabled tool that is not ready still shows what it lacks.
@@ -52,6 +85,7 @@ function agentRow(agent) {
     ${issue ? `<p class="agent-tried" role="status">${esc(issue)}</p>` : ""}
     ${tried[agent.id] ? `<p class="agent-tried" role="status">${esc(tried[agent.id].message)}</p>
       ${invocationDetails([tried[agent.id]])}` : ""}
+    ${modelOptionsForm(agent)}
     <details><summary>${tr("命令和说明", "Command and links")}</summary>${commandBlock(agent)}
       ${agent.tested?.date ? `<p class="muted">${tr("接入文件实测记录", "Adapter test record")} · ${esc(agent.tested.date)}</p>` : ""}
       <div class="plan-controls">${official(tr("安装说明", "How to install"), agent.install_url)}${official(tr("登录说明", "How to sign in"), agent.login_url)}
@@ -177,6 +211,35 @@ async function agentsPage() {
     await loadAll();
     await refresh();
   }));
+  root.querySelectorAll("[data-model-options]").forEach(form => {
+    const agent = state.agents.find(item => item.id === form.closest("[data-agent]").dataset.agent);
+    const model = form.elements.namedItem("model"), effort = form.elements.namedItem("effort");
+    if (model) {
+      const refreshEffort = () => {
+        effort.innerHTML = effortOptions(agent.model_options, model.value, model.value === agent.model_options.model
+          ? agent.model_options.effort : null);
+        effort.disabled = !model.value;
+      };
+      model.onchange = refreshEffort;
+      refreshEffort();
+    }
+    form.onsubmit = event => {
+      event.preventDefault();
+      const button = event.submitter;
+      once(button, async () => {
+        const useDefault = button.value === "default";
+        const selection = { model: useDefault ? null : model.value || null, effort: useDefault ? null : effort.value || null };
+        const endpoint = `agents/${agent.id}/model-options`;
+        const preview = await api(endpoint + "/preview", selection);
+        const title = useDefault ? tr("恢复 CLI 默认", "Restore CLI defaults") : tr("确认模型和思考强度", "Confirm model and reasoning effort");
+        if (!await confirmCommands(title, { ...preview, cost_note: agent.cost_note }, tr("保存", "Save"))) return;
+        await api(endpoint, { ...selection, ...preview });
+        delete tried[agent.id];
+        await loadAll();
+        await refresh();
+      });
+    };
+  });
   $("customForm").onsubmit = event => {
     event.preventDefault();
     once(event.submitter, async () => { await importAgent(customAgent(event.target)); await refresh(); });

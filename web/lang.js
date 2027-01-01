@@ -35,6 +35,7 @@ const OWN_WORDS = [
   ["接入尚未启用", "This AI is not in use yet"],
   ["改文件需要编辑命令和明确的工作目录", "Changing files needs an edit command and a working folder"],
   ["请先确认当前完整命令", "Please confirm the full command first"],
+  ["所选模型或思考强度不可用", "The selected model or reasoning effort is unavailable"],
   ["请先试问并确认答案", "Try it and get an answer first"],
   ["请先试问并确认当前答案", "Try it and get an answer first"],
   ["这款工具由 .cmd 脚本启动，Windows 会改坏问题里的符号。请改用它的 .exe 版本。", "This tool starts through a .cmd script, and Windows would garble the question. Please use its .exe version."],

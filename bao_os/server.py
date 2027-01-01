@@ -72,6 +72,10 @@ class Application:
         with self.connect_lock:
             adapter = self.adapters[agent_id]
             connection = connect.agent(self, agent_id)
+            selection = self.model_preferences.get(agent_id)
+            snapshot = connect._snapshot(self, agent_id, adapter)
+            if connection["model_options"]["reason"] == "selection_unavailable":
+                return connect.model_unavailable(agent_id, "run_edit" if edit else "run", selection)
             if not connection["enabled"]:
                 problem = "接入尚未启用"
             elif edit and (cwd is None or "run_edit" not in adapter):
@@ -85,7 +89,8 @@ class Application:
             cwd = self.data_dir / "chat"
             cwd.mkdir(exist_ok=True)
         return connect.run_connection(self, agent_id, adapter, prompt=prompt, cwd=cwd,
-                         timeout=timeout, cancel=AnyOf(cancel, self.stopping), edit=edit, command=command)
+                         timeout=timeout, cancel=AnyOf(cancel, self.stopping), edit=edit, command=command,
+                         selection=selection, confirmed_snapshot=snapshot)
 
     def start_run(self, agent_id, prompt):
         with self.lock:

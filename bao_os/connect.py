@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timezone
 
-from . import system
+from . import model_options, system
 from .adapters import load_adapters, validate_adapter
 from .cli_output import json_objects
 from .invocation import describe
@@ -27,7 +27,13 @@ CREATE TABLE IF NOT EXISTS agent_state (
     tried_ok INTEGER NOT NULL DEFAULT 0,
     tried_command TEXT,
     error_code TEXT,
-    blocking_code TEXT
+    blocking_code TEXT,
+    cli_version TEXT
+);
+CREATE TABLE IF NOT EXISTS agent_model_preference (
+    agent_id TEXT PRIMARY KEY,
+    model TEXT,
+    effort TEXT
 );
 """
 API = "/api/agents"
@@ -60,6 +66,10 @@ def resume(app):
             db.execute("ALTER TABLE agent_state ADD COLUMN blocking_code TEXT")
             db.execute("""UPDATE agent_state SET blocking_code='AUTH_REQUIRED'
                           WHERE state='login' AND error_code='AUTH_REQUIRED'""")
+        if "cli_version" not in columns:
+            db.execute("ALTER TABLE agent_state ADD COLUMN cli_version TEXT")
+        app.model_preferences = {row["agent_id"]: (row["model"], row["effort"])
+                                 for row in db.execute("SELECT * FROM agent_model_preference")}
         for key in {"echo", "organize"} & app.builtins:
             db.execute(
                 """INSERT INTO agent_state
@@ -96,9 +106,10 @@ def quota_values(adapter, result):
     return values
 
 
-def connection_commands(app, key, adapter):
+def connection_commands(app, key, adapter, selection=None):
     if key in app.builtins:
-        return adapter["run"], adapter.get("run_edit")
+        chosen = selection if selection is not None else app.model_preferences.get(key, model_options.DEFAULT)
+        return model_options.apply(adapter["run"], chosen), model_options.apply(adapter.get("run_edit"), chosen)
     return command_template(adapter, "run"), command_template(adapter, "run_edit")
 
 
@@ -137,11 +148,14 @@ def agent(app, key):
     command, edit_command = connection_commands(app, key, adapter)
     approved = bool(command and ("run_edit" not in adapter or edit_command)
                     and row and row["approved_command"] == command_approval(command, edit_command))
+    selected = app.model_preferences.get(key, model_options.DEFAULT)
+    options = model_options.listing(key, row["cli_version"] if row else None, selected)
     return dict(id=key, builtin=key in app.builtins, command=command,
                 edit_command=edit_command,
                 state=row["state"] if row else "unchecked", approved=approved,
                 error_code=row["error_code"] if row else None,
-                enabled=bool(approved and row["enabled"]),
+                enabled=bool(approved and row["enabled"] and options["reason"] != "selection_unavailable"),
+                model_options=options,
                 quota=quota(app, key), **{field: adapter.get(field) for field in (
                     "name", "capabilities", "install_url", "login_url", "tested",
                     "documentation", "cost_note")})
@@ -419,7 +433,7 @@ def scan(app, match, body):
                     app.quota_cache[key] = time.monotonic(), result["quota"]
                 command, edit_command = connection_commands(app, key, adapter)
                 previous = db.execute(
-                    """SELECT state, tried_ok, tried_command, approved_command, blocking_code
+                    """SELECT state, tried_ok, tried_command, approved_command, blocking_code, cli_version
                        FROM agent_state WHERE agent_id=?""",
                     (key,),
                 ).fetchone()
@@ -473,14 +487,25 @@ def scan(app, match, body):
                     state, error_code = "login", "AUTH_REQUIRED"
                 elif previous_blocking == "QUOTA_EXHAUSTED":
                     state, error_code = "error", "QUOTA_EXHAUSTED"
+                version = model_options.detected_version(key, result["detect"]) if key in app.builtins else None
+                selected = app.model_preferences.get(key, model_options.DEFAULT)
+                version_changed = bool(previous and selected != model_options.DEFAULT and version
+                                       and version != previous["cli_version"] and previous["cli_version"])
+                if version_changed:
+                    _reset_model_confirmation(db, key)
+                if state == "ready" and key in app.model_preferences:
+                    if version_changed or not (previous and previous["tried_ok"]
+                                               and previous["tried_command"] == json.dumps(command)):
+                        state = "unverified"
                 db.execute(
-                    """INSERT INTO agent_state (agent_id, state, checked_at, error_code) VALUES (?, ?, ?, ?)
+                    """INSERT INTO agent_state (agent_id, state, checked_at, error_code, cli_version) VALUES (?, ?, ?, ?, ?)
                        ON CONFLICT(agent_id) DO UPDATE SET state=excluded.state,
-                       checked_at=excluded.checked_at, error_code=excluded.error_code""",
-                    (key, state, result["checked_at"], error_code),
+                       checked_at=excluded.checked_at, error_code=excluded.error_code,
+                       cli_version=COALESCE(excluded.cli_version, agent_state.cli_version)""",
+                    (key, state, result["checked_at"], error_code, version),
                 )
                 # Scans are serialized. A routine probe must not invalidate a live trial.
-                if invalidated:
+                if invalidated or version_changed:
                     _bump_generation(app, key)
     return listing(app, match, body)
 
@@ -489,10 +514,71 @@ def status(app, match, body):
     return 200, get_status(app, match[1])
 
 
-def run_connection(app, key, adapter, *, prompt, cwd, timeout, cancel, edit=False, command=None):
+def _model_options_request(app, key, body):
+    current = agent(app, key)
+    selection = body.get("model"), body.get("effort")
+    if (key not in app.builtins or key not in model_options.VERSIONS
+            or not model_options.compatible(key, current["model_options"]["version"], selection)):
+        return None
+    command, edit_command = connection_commands(app, key, app.adapters[key], selection)
+    return selection, {"command": command, "edit_command": edit_command}
+
+
+def preview_model_options(app, match, body):
+    with app.connect_lock:
+        requested = _model_options_request(app, match[1], body)
+        if requested is None:
+            return 409, {"error": "所选模型或思考强度不可用", "error_code": "MODEL_OPTIONS_UNAVAILABLE"}
+        return 200, requested[1]
+
+
+def _reset_model_confirmation(db, key):
+    db.execute("""INSERT INTO agent_state (agent_id, state) VALUES (?, 'unverified')
+                  ON CONFLICT(agent_id) DO UPDATE SET tried_ok=0, tried_command=NULL, approved_command=NULL,
+                  error_code=CASE WHEN blocking_code IS NULL THEN NULL ELSE error_code END,
+                  state=CASE WHEN blocking_code IS NULL THEN 'unverified' ELSE state END""", (key,))
+
+
+def save_model_options(app, match, body):
+    key = match[1]
+    with app.connect_lock:
+        requested = _model_options_request(app, key, body)
+        if requested is None:
+            return 409, {"error": "所选模型或思考强度不可用", "error_code": "MODEL_OPTIONS_UNAVAILABLE"}
+        selection, commands = requested
+        if any(body.get(field) != value for field, value in commands.items()):
+            return 409, {"error": "请先确认当前完整命令"}
+        if selection == app.model_preferences.get(key, model_options.DEFAULT):
+            return 200, agent(app, key)
+        with closing(app.store.connect()) as db, db:
+            db.execute("""INSERT INTO agent_model_preference VALUES (?, ?, ?)
+                          ON CONFLICT(agent_id) DO UPDATE SET model=excluded.model, effort=excluded.effort""",
+                       (key, *selection))
+            _reset_model_confirmation(db, key)
+        app.model_preferences[key] = selection
+        _bump_generation(app, key)
+        return 200, agent(app, key)
+
+
+def model_unavailable(key, operation, selection, *, cancelled=False):
+    result = dict(status="cancelled" if cancelled else "unavailable", answer=None, stdout="", stderr="",
+                  error="所选模型或思考强度不可用", error_code="CANCELLED" if cancelled else "MODEL_OPTIONS_UNAVAILABLE",
+                  invocation={"requested_model": selection[0], "reasoning_effort": selection[1]})
+    result["invocation"] = describe(key, operation, result, builtin=True)
+    return public_result(result)
+
+
+def run_connection(app, key, adapter, *, prompt, cwd, timeout, cancel, edit=False, command=None,
+                   selection=None, confirmed_snapshot=None):
     env = local_environment(app, key)
+    operation = "run_edit" if edit else "run"
     with app.connect_lock:
         snapshot = _snapshot(app, key, adapter) if app.adapters.get(key) is adapter else None
+        saved = app.model_preferences.get(key)
+        if ((snapshot is not None and selection != saved)
+                or (confirmed_snapshot is not None and (selection is not None or saved is not None)
+                    and confirmed_snapshot != snapshot)):
+            return model_unavailable(key, operation, selection or model_options.DEFAULT)
     if adapter["run"][0] == "@python":
         env = {**os.environ, "PYTHONPATH": str(app.root.resolve())}
     if key == "opencode" and key in app.builtins:
@@ -500,7 +586,22 @@ def run_connection(app, key, adapter, *, prompt, cwd, timeout, cancel, edit=Fals
             "permission": {"*": "deny"},
             "policies": [{"action": "tool.use", "resource": "*", "effect": "deny"}],
         })}
-    operation = "run_edit" if edit else "run"
+    execution_adapter = adapter
+    if selection is not None and selection != model_options.DEFAULT:
+        check = run_agent(adapter, "detect", cwd=app.root, timeout=min(timeout, PROBE_SECONDS), cancel=cancel)
+        version = model_options.detected_version(key, check)
+        if not model_options.compatible(key, version, selection):
+            if check["status"] != "cancelled":
+                with app.connect_lock, closing(app.store.connect()) as db, db:
+                    if _still_current(app, key, adapter, snapshot):
+                        row = db.execute("SELECT cli_version FROM agent_state WHERE agent_id=?", (key,)).fetchone()
+                        if version and row and row["cli_version"] != version:
+                            _reset_model_confirmation(db, key)
+                            _bump_generation(app, key)
+                        if version:
+                            db.execute("UPDATE agent_state SET cli_version=? WHERE agent_id=?", (version, key))
+            return model_unavailable(key, operation, selection, cancelled=check["status"] == "cancelled")
+        execution_adapter = dict(adapter, **{operation: model_options.apply(adapter[operation], selection)})
     if key == "ollama" and env is not None:
         check = run_agent(adapter, "login_check", cwd=cwd, timeout=min(timeout, PROBE_SECONDS),
                           cancel=cancel, env=env)
@@ -508,7 +609,7 @@ def run_connection(app, key, adapter, *, prompt, cwd, timeout, cancel, edit=Fals
             check = classify_result(check, "login_check")
             check["invocation"] = describe(key, operation, check, builtin=True)
             return public_result(check)
-    result = run_agent(adapter, operation, prompt=prompt, cwd=cwd, timeout=timeout, cancel=cancel,
+    result = run_agent(execution_adapter, operation, prompt=prompt, cwd=cwd, timeout=timeout, cancel=cancel,
                        env=env, command=command)
     result = classify_result(result, operation)
     if result.get("error_code") == "QUOTA_EXHAUSTED":
@@ -525,13 +626,15 @@ def try_agent(app, match, body):
         command, _ = connection_commands(app, key, adapter)
         if command is None or body.get("command") != command:
             return 409, {"error": "请先确认当前完整命令", "command": command}
+        selection = app.model_preferences.get(key)
         snapshot = _snapshot(app, key, adapter)
     start = time.monotonic()
     cwd = app.data_dir / "chat"
     cwd.mkdir(exist_ok=True)
     result = run_connection(app, key, adapter, prompt=PROMPT, cwd=cwd,
                             timeout=60, cancel=app.stopping,
-                            command=command if key not in app.builtins else None)
+                            command=command if key not in app.builtins else None, selection=selection,
+                            confirmed_snapshot=snapshot)
     ok = result["status"] == "ok" and isinstance(result.get("answer"), str) and bool(result["answer"].strip())
     if result["status"] == "ok" and not ok:
         result = {**result, "status": "error", "answer": None, "error": "没有收到有效答复"}
@@ -564,7 +667,9 @@ def enable(app, match, body):
                        or body.get("command") != command or body.get("edit_command") != edit_command):
             return 409, {"error": "请先确认当前完整命令"}
         row = db.execute("SELECT tried_ok, tried_command FROM agent_state WHERE agent_id=?", (key,)).fetchone()
-        needs_trial = key not in app.builtins or adapter.get("login_check") == LOGIN_UNKNOWN
+        needs_trial = key not in app.builtins or adapter.get("login_check") == LOGIN_UNKNOWN or key in app.model_preferences
+        if active and agent(app, key)["model_options"]["reason"] == "selection_unavailable":
+            return 409, {"error": "所选模型或思考强度不可用", "error_code": "MODEL_OPTIONS_UNAVAILABLE"}
         if active and needs_trial and not (row and row["tried_ok"] and row["tried_command"] == json.dumps(command)):
             return 409, {"error": "请先试问并确认答案"}
         with db:
@@ -669,5 +774,7 @@ def delete(app, match, body):
 ROUTES = [
     ("GET", API, listing), ("GET", ITEM + "/status", status), ("POST", API + "/scan", scan),
     ("POST", ITEM + "/try", try_agent), ("POST", ITEM + "/enable", enable),
+    ("POST", ITEM + "/model-options/preview", preview_model_options),
+    ("POST", ITEM + "/model-options", save_model_options),
     ("POST", API + "/try-draft", try_draft), ("POST", API, add), ("GET", ITEM + "/export", export), ("POST", ITEM + "/delete", delete),
 ]
